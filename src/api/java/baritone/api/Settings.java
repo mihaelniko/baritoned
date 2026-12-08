@@ -1622,6 +1622,46 @@ public final class Settings {
     public final Setting<Integer> elytraLongDistanceThreshold = new Setting<>(500);
 
     /**
+     * Attempt flat-ground rocket-boosted elytra takeoff (jump, glide, firework) before falling back to ledge walk-off.
+     */
+    public final Setting<Boolean> elytraFlatTakeoff = new Setting<>(true);
+
+    /**
+     * Conserve fireworks when gliding downhill on a favorable glide slope toward the current flight target.
+     */
+    public final Setting<Boolean> elytraGlideCruise = new Setting<>(true);
+
+    /**
+     * Throttle firework boosts ahead of sharp turns (&gt; 45 degrees) so the player can bank cleanly without crashing.
+     */
+    public final Setting<Boolean> elytraCornerSlowdown = new Setting<>(true);
+
+    /**
+     * Allow elytra landing logic to pick safe deep still water (&gt;= 2 blocks deep) as a landing zone.
+     */
+    public final Setting<Boolean> elytraAllowWaterLanding = new Setting<>(true);
+
+    /**
+     * After safely touching down from elytra flight, hand off to ground pathing to walk the remaining distance to the original goal.
+     */
+    public final Setting<Boolean> elytraGroundHandoff = new Setting<>(true);
+
+    /**
+     * Automatically swap a worn chestplate for an elytra from inventory before takeoff and restore the chestplate after a safe landing.
+     */
+    public final Setting<Boolean> elytraAutoEquip = new Setting<>(true);
+
+    /**
+     * Smooth octree elytra paths using line-of-sight raytrace refinement.
+     */
+    public final Setting<Boolean> elytraRefinePath = new Setting<>(true);
+
+    /**
+     * Vertical clearance margin in blocks above local terrain height used by adaptive cruise altitude in the Overworld and End.
+     */
+    public final Setting<Integer> elytraCruiseAltitudeMargin = new Setting<>(48);
+
+    /**
      * Sneak when magma blocks are under feet
      */
     public final Setting<Boolean> allowWalkOnMagmaBlocks = new Setting<>(false);

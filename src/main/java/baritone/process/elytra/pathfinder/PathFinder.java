@@ -40,6 +40,8 @@ import java.util.concurrent.ForkJoinTask;
 final class PathFinder {
 
     static final double MIN_DIST_PATH = 5; // might want to increase this
+    static final int MAX_FIND_AIR_NODES = 65536;
+    private static final double CLIMB_STEP_PENALTY = 0.35;
     private static final double MIN_IMPROVEMENT = 0.01;
     // The native PathFinder.cpp's order rather than Direction.values(), so the search expands
     // neighbours as it always has.
@@ -208,7 +210,8 @@ final class PathFinder {
         @Override
         public void accept(NodePos neighborPos, Chunk chunk, boolean fromCaller) {
             final PathNode neighborNode = getNodeAtPosition(this.map, neighborPos, this.goalCenter);
-            final double cost = fromCaller ? 1 : this.fakeChunkCost;
+            final double climbPenalty = neighborPos.minY() > this.currentNode.pos.minY() ? CLIMB_STEP_PENALTY : 0.0;
+            final double cost = (fromCaller ? 1.0 : this.fakeChunkCost) + climbPenalty;
             final double tentativeCost = this.currentNode.cost + cost;
             if (neighborNode.cost - tentativeCost > MIN_IMPROVEMENT) {
                 neighborNode.previous = this.currentNode;
@@ -389,8 +392,15 @@ final class PathFinder {
         return new Path(segments.get(segments.size() - 1).type, first.start, first.goal, blocks);
     }
 
-    /** The nearest cube of the given size around block (x, y, z) that is all air, searching outwards. */
+    /**
+     * The nearest cube of the given size around block (x, y, z) that is all air, searching outwards.
+     * Returns {@code null} if cancelled or if no empty cube is found within {@link #MAX_FIND_AIR_NODES} expansions.
+     */
     static NodePos findAir(NetherPathfinder ctx, Size size, int x, int y, int z, boolean airIfFake) {
+        return findAir(ctx, size, x, y, z, airIfFake, MAX_FIND_AIR_NODES);
+    }
+
+    static NodePos findAir(NetherPathfinder ctx, Size size, int x, int y, int z, boolean airIfFake, int maxNodes) {
         if (!isInBounds(ctx.maxHeight, y)) {
             throw new IllegalArgumentException("position is out of bounds: " + x + ", " + y + ", " + z);
         }
@@ -400,7 +410,15 @@ final class PathFinder {
         queue.add(start);
         visited.add(start);
         final int w = size.width();
+        int expanded = 0;
         while (!queue.isEmpty()) {
+            if ((expanded & 63) == 0 && ctx.isCancelled()) {
+                return null;
+            }
+            if (expanded >= maxNodes) {
+                return null;
+            }
+            expanded++;
             final NodePos node = queue.poll();
             final int nx = node.minX(), ny = node.minY(), nz = node.minZ();
             if (isInBounds(ctx.maxHeight, ny)) {
@@ -418,8 +436,7 @@ final class PathFinder {
                 push(queue, visited, new NodePos(size, nx, ny - w, nz)); // below
             }
         }
-        // shouldn't be possible to exit the while loop
-        throw new IllegalStateException("no air anywhere around " + x + ", " + y + ", " + z);
+        return null;
     }
 
     private static void push(ArrayDeque<NodePos> queue, Set<NodePos> visited, NodePos pos) {

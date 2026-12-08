@@ -340,7 +340,7 @@ public final class Raytracer {
         }
     }
 
-    private static int lastVisibleNode(NetherPathfinder ctx, List<BlockPos> path, int currentNode) {
+    private static int lastVisibleNode(NetherPathfinder ctx, List<BlockPos> path, int currentNode, NetherPathfinder.CacheMiss cacheMiss) {
         if (currentNode == path.size() - 1) {
             return currentNode;
         }
@@ -349,7 +349,10 @@ public final class Raytracer {
         for (int i = lastVisible + 1; i < path.size(); i++) {
             final BlockPos currentBlock = path.get(i);
             if (fromBlock.equals(currentBlock)) continue; // the pathfinder can produce 2 consecutive equal points and that breaks the raytracer
-            if (raytrace(ctx, fromBlock.getX(), fromBlock.getY(), fromBlock.getZ(), currentBlock.getX(), currentBlock.getY(), currentBlock.getZ(), NetherPathfinder.CacheMiss.GENERATE) != null) {
+            if (raytrace(ctx,
+                    fromBlock.getX() + 0.5, fromBlock.getY() + 0.5, fromBlock.getZ() + 0.5,
+                    currentBlock.getX() + 0.5, currentBlock.getY() + 0.5, currentBlock.getZ() + 0.5,
+                    cacheMiss) != null) {
                 return lastVisible;
             }
             lastVisible = i;
@@ -357,10 +360,15 @@ public final class Raytracer {
         return lastVisible;
     }
 
-    /** Drops the points of a path that are visible from an earlier one. */
+    /** Drops the points of a path that are visible from an earlier one using {@link NetherPathfinder.CacheMiss#GENERATE}. */
     static List<BlockPos> refine(NetherPathfinder ctx, List<BlockPos> path) {
+        return refine(ctx, path, NetherPathfinder.CacheMiss.GENERATE);
+    }
+
+    /** Drops the points of a path that are visible from an earlier one using the supplied {@link NetherPathfinder.CacheMiss} mode. */
+    public static List<BlockPos> refine(NetherPathfinder ctx, List<BlockPos> path, NetherPathfinder.CacheMiss cacheMiss) {
         final List<BlockPos> out = new ArrayList<>();
-        for (int i = 0; i < path.size(); i = lastVisibleNode(ctx, path, i)) {
+        for (int i = 0; i < path.size(); i = lastVisibleNode(ctx, path, i, cacheMiss)) {
             out.add(path.get(i));
             if (i == path.size() - 1) break;
         }

@@ -47,7 +47,7 @@ public interface IElytraProcess extends IBaritoneProcess {
     void resetState();
 
     /**
-     * @return {@code true} if the native library loaded and elytra is actually usable
+     * @return {@code true} if the elytra pathfinder is loaded and usable
      */
     boolean isLoaded();
 

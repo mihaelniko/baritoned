@@ -217,12 +217,19 @@ public final class NetherPathfinder implements AutoCloseable {
         try {
             final Size size = atLeastX4 ? Size.X4 : Size.X2;
             final NodePos start = PathFinder.findAir(this, size, x1, y1, z1, defaultAirElseGenerate);
+            if (start == null) {
+                return null;
+            }
             final NodePos goal = PathFinder.findAir(this, size, x2, y2, z2, defaultAirElseGenerate);
+            if (goal == null) {
+                return null;
+            }
             final PathFinder.Path path = PathFinder.findPathSegment(this, start, goal, atLeastX4, failTimeoutInMillis, defaultAirElseGenerate, fakeChunkCost);
             if (path == null) {
                 return null;
             }
-            return new PathSegment(path.type == PathFinder.Path.Type.FINISHED, refine ? Raytracer.refine(this, path.blocks) : path.blocks);
+            final CacheMiss refineCacheMiss = defaultAirElseGenerate ? CacheMiss.SOLID : CacheMiss.GENERATE;
+            return new PathSegment(path.type == PathFinder.Path.Type.FINISHED, refine ? Raytracer.refine(this, path.blocks, refineCacheMiss) : path.blocks);
         } finally {
             this.cancelFlag.set(false);
         }

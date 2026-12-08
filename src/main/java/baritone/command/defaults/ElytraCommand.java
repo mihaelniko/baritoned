@@ -207,24 +207,17 @@ public class ElytraCommand extends Command {
     @Override
     public List<String> getLongDesc() {
         return Arrays.asList(
-                "The elytra command tells baritone to, in the nether, automatically fly to the current goal.",
+                "The elytra command tells baritone to automatically fly to the current goal.",
                 "",
                 "Usage:",
                 "> elytra - fly to the current goal",
                 "> elytra reset - Resets the state of the process, but will try to keep flying to the same goal.",
-                "> elytra repack - Queues all of the chunks in render distance to be given to the native library.",
-                "> elytra supported - Tells you if baritone ships a native library that is compatible with your PC."
+                "> elytra repack - Queues all of the chunks in render distance to be repacked into the elytra pathfinder cache.",
+                "> elytra supported - Tells you whether elytra flight is available on this system."
         );
     }
 
     private static String unsupportedSystemMessage() {
-        final String osArch = System.getProperty("os.arch");
-        final String osName = System.getProperty("os.name");
-        return String.format(
-                "Failed loading native library. Your CPU is %s and your operating system is %s. " +
-                        "Supported architectures are 64 bit x86, and 64 bit ARM. Supported operating systems are Windows, " +
-                        "Linux, and Mac",
-                osArch, osName
-        );
+        return "Elytra pathfinder is not currently loaded.";
     }
 }

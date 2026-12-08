@@ -62,14 +62,18 @@ final class BaritoneRegion {
         return Paths.get(dir, "r." + regionX + "." + regionZ + ".bcr2");
     }
 
-    /** Reads the region file for (regionX, regionZ) under dir, preferring {@code .bcr2} over {@code .bcr}. */
+    /**
+     * Reads the region file for (regionX, regionZ) under dir, preferring {@code .bcr2} over legacy {@code .bcr}.
+     * {@code .bcr2} files carry their own {@code minY}/{@code height}/{@code numSections} header and therefore
+     * load cleanly for arbitrary custom dimensions without depending on hardcoded directory names.
+     */
     static boolean load(String dir, int regionX, int regionZ, ChunkSink sink) {
         final NetherPathfinder.Dimension dim = dimensionOf(dir);
-        if (dim == null) {
-            return false;
-        }
         Path file = regionFileV2(dir, regionX, regionZ);
         if (!Files.isRegularFile(file)) {
+            if (dim == null) {
+                return false;
+            }
             file = regionFile(dir, regionX, regionZ);
             if (!Files.isRegularFile(file)) {
                 return false;
@@ -93,6 +97,10 @@ final class BaritoneRegion {
         }
         if (magic != CachedRegion.CACHED_REGION_MAGIC) {
             System.err.println("[nether-pathfinder] bad magic for baritone region " + regionX + "," + regionZ);
+            return;
+        }
+        if (dimension == null) {
+            System.err.println("[nether-pathfinder] legacy .bcr region requires known dimension directory for " + regionX + "," + regionZ);
             return;
         }
         final int height = dimension == NetherPathfinder.Dimension.OVERWORLD ? 384 : 256;

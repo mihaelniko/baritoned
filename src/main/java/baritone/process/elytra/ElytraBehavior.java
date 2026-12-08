@@ -18,6 +18,7 @@
 package baritone.process.elytra;
 
 import baritone.Baritone;
+import baritone.api.BaritoneAPI;
 import baritone.api.Settings;
 import baritone.api.behavior.look.IAimProcessor;
 import baritone.api.behavior.look.ITickableAimProcessor;
@@ -35,24 +36,20 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.floats.FloatIterator;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.NonNullList;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
-import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.item.component.Fireworks;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -77,7 +74,8 @@ public final class ElytraBehavior implements Helper {
     private final List<Pair<Vec3, Vec3>> blockedLines;
     private List<Vec3> simulationLine;
     private BlockPos aimPos;
-    private List<BetterBlockPos> visiblePath;
+    private NetherPath renderedPath;
+    private int renderedStartIndex;
 
     // :sunglasses:
     public NetherPathfinderContext npfContext;
@@ -97,6 +95,7 @@ public final class ElytraBehavior implements Helper {
     private int remainingSetBackTicks;
 
     public boolean landingMode;
+    private volatile BetterBlockPos landingSurface;
 
     /**
      * The most recent minimum number of firework boost ticks, equivalent to {@code 10 * (1 + Flight)}
@@ -119,8 +118,10 @@ public final class ElytraBehavior implements Helper {
 
     private long timeLastCacheCull = 0L;
 
-    // auto swap
+    // auto swap & auto equip
     private int invTickCountdown = 0;
+    private int elytraSwapGraceTicks = 0;
+    private int savedChestplateInvSlot = -1;
     private final Queue<Runnable> invTransactionQueue = new LinkedList<>();
 
     public ElytraBehavior(Baritone baritone, ElytraProcess process, NetherPathfinderContext npf, BlockPos destination, boolean appendDestination) {
@@ -172,9 +173,6 @@ public final class ElytraBehavior implements Helper {
             } else {
                 this.ticksNearUnchanged = 0;
             }
-
-            int minY = ctx.world().dimensionType().minY();
-            int y = ctx.playerFeet().y;
 
             npfContext.acquireReadLock();
             try {
@@ -461,10 +459,21 @@ public final class ElytraBehavior implements Helper {
     }
 
     public void onRenderPass(RenderEvent event) {
+        if (ctx.world() == null) {
+            return;
+        }
+        final DimensionType thisPlayerDimension = ctx.world().dimensionType();
+        final DimensionType currentRenderViewDimension = BaritoneAPI.getProvider().getPrimaryBaritone().getPlayerContext().world().dimensionType();
+        if (thisPlayerDimension != currentRenderViewDimension) {
+            return;
+        }
 
         final Settings settings = Baritone.settings();
-        if (this.visiblePath != null) {
-            PathRenderer.drawPath(event.getModelViewStack(), this.visiblePath, 0, Color.RED, false, 0, 0, 0.0D);
+        if (!settings.renderPath.value) {
+            return;
+        }
+        if (this.renderedPath != null && !this.renderedPath.isEmpty()) {
+            PathRenderer.drawPath(event.getModelViewStack(), this.renderedPath, this.renderedStartIndex, Color.RED, false, 0, 0, 0.0D);
         }
         if (this.aimPos != null) {
             PathRenderer.drawGoal(event.getModelViewStack(), ctx, new GoalBlock(this.aimPos), event.getPartialTicks(), Color.GREEN);
@@ -516,9 +525,27 @@ public final class ElytraBehavior implements Helper {
     }
 
     public void pathTo() {
-        if (!Baritone.settings().elytraAutoJump.value || ctx.player().isFallFlying()) {
+        if (ctx.player().isFallFlying()
+                || Baritone.settings().elytraFlatTakeoff.value
+                || !Baritone.settings().elytraAutoJump.value) {
             this.pathManager.pathToDestination();
         }
+    }
+
+    public void setLandingSurface(BetterBlockPos landingSurface) {
+        this.landingSurface = landingSurface;
+    }
+
+    public boolean isSwappingElytra() {
+        return !this.invTransactionQueue.isEmpty() || this.elytraSwapGraceTicks > 0;
+    }
+
+    public int getSavedChestplateInvSlot() {
+        return this.savedChestplateInvSlot;
+    }
+
+    public void setSavedChestplateInvSlot(int slot) {
+        this.savedChestplateInvSlot = slot;
     }
 
     public void destroy() {
@@ -576,6 +603,9 @@ public final class ElytraBehavior implements Helper {
         if (this.remainingSetBackTicks > 0) {
             this.remainingSetBackTicks--;
         }
+        if (this.elytraSwapGraceTicks > 0) {
+            this.elytraSwapGraceTicks--;
+        }
         if (!this.getAttachedFirework().isPresent()) {
             this.minimumBoostTicks = 0;
         }
@@ -583,11 +613,12 @@ public final class ElytraBehavior implements Helper {
         // Reset rendered elements
         this.clearLines.clear();
         this.blockedLines.clear();
-        this.visiblePath = null;
+        this.renderedPath = null;
+        this.renderedStartIndex = 0;
         this.simulationLine = null;
         this.aimPos = null;
 
-        final List<BetterBlockPos> path = this.pathManager.getPath();
+        final NetherPath path = this.pathManager.getPath();
         if (path.isEmpty()) {
             return;
         } else if (this.destination == null) { // null check why????
@@ -600,10 +631,9 @@ public final class ElytraBehavior implements Helper {
         this.pathManager.tick();
 
         final int playerNear = this.pathManager.getNear();
-        this.visiblePath = path.subList(
-                Math.max(playerNear - 30, 0),
-                Math.min(playerNear + 100, path.size())
-        );
+        this.renderedPath = this.pathManager.getPath();
+        // Quantize startIndex to 8-node boundaries so RetainedPathGeometry retains its merged mesh across frames
+        this.renderedStartIndex = Math.max((playerNear - 30) & ~7, 0);
     }
 
     /**
@@ -643,19 +673,21 @@ public final class ElytraBehavior implements Helper {
             baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, true);
         }
 
-        if (solution == null) {
-            logVerbose("no solution");
+        if (solution == null || !solution.solvedPitch) {
+            // Emergency collision flare: bleed horizontal momentum and bank toward clearer lateral space
+            float openYawBias = probeLateralClearanceBias(solverContext);
+            Rotation flare = ElytraFlightPhysics.computeEmergencyFlare(
+                    solverContext.motion,
+                    ctx.playerRotations().getYaw(),
+                    openYawBias
+            );
+            baritone.getLookBehavior().updateTarget(flare, false, true);
+            logVerbose("no safe pitch/bank solution, executing emergency collision flare");
             return;
         }
 
-        baritone.getLookBehavior().updateTarget(solution.rotation, false);
-
-        if (!solution.solvedPitch) {
-            logVerbose("no pitch solution, probably gonna crash in a few ticks LOL!!!");
-            return;
-        } else {
-            this.aimPos = new BetterBlockPos(solution.goingTo.x, solution.goingTo.y, solution.goingTo.z);
-        }
+        baritone.getLookBehavior().updateTarget(solution.rotation, false, solution.urgent);
+        this.aimPos = new BetterBlockPos(solution.goingTo.x, solution.goingTo.y, solution.goingTo.z);
 
         this.tickUseFireworks(
                 solution.context.start,
@@ -698,15 +730,39 @@ public final class ElytraBehavior implements Helper {
         final NetherPath path = context.path;
         final int playerNear = landingMode ? path.size() - 1 : context.playerNear;
         final Vec3 start = context.start;
+        final double horizSpeed = Math.hypot(context.motion.x, context.motion.z);
         Solution solution = null;
+        Vec3 fallbackTarget = null;
+
+        // Helical descent & touchdown flare when actively landing on a known pad surface
+        final BetterBlockPos padSurface = this.landingSurface;
+        if (landingMode && padSurface != null) {
+            final double heightAboveSurface = start.y - (padSurface.y + 1.0D);
+            final Vec3 padCenter = new Vec3(padSurface.x + 0.5D, padSurface.y + 1.2D, padSurface.z + 0.5D);
+            if (LandingZoneEvaluator.shouldFlareForTouchdown(heightAboveSurface, horizSpeed)) {
+                final float yaw = RotationUtils.calcRotationFromVec3d(start, padCenter, ctx.playerRotations()).getYaw();
+                return new Solution(context, new Rotation(yaw, ElytraFlightPhysics.TOUCHDOWN_FLARE_PITCH), padCenter, true, false, true);
+            }
+            final Vec3 helixDest = LandingZoneEvaluator.computeHelicalApproachTarget(start, padSurface);
+            if (this.clearView(start, helixDest, context.ignoreLava)) {
+                final float yaw = RotationUtils.calcRotationFromVec3d(start, helixDest, ctx.playerRotations()).getYaw();
+                final Pair<Float, Boolean> pitch = this.solvePitch(context, helixDest, 1);
+                if (pitch != null) {
+                    return new Solution(context, new Rotation(yaw, pitch.first()), helixDest, true, pitch.second(), false);
+                }
+            }
+        }
+
+        final int maxLookaheadIdx = landingMode
+                ? playerNear
+                : ElytraFlightPhysics.computeLookaheadIndex(path, playerNear, horizSpeed);
 
         for (int relaxation = 0; relaxation < 3; relaxation++) { // try for a strict solution first, then relax more and more (if we're in a corner or near some blocks, it will have to relax its constraints a bit)
             int[] heights = context.boost.isBoosted() ? new int[]{20, 10, 5, 0} : new int[]{0}; // attempt to gain height, if we can, so as not to waste the boost
-            int lookahead = relaxation == 0 ? 2 : 3; // ideally this would be expressed as a distance in blocks, rather than a number of voxel steps
-            //int minStep = Math.max(0, playerNear - relaxation);
+            int lookahead = relaxation == 0 ? 2 : 3;
             int minStep = playerNear;
 
-            for (int i = Math.min(playerNear + 20, path.size() - 1); i >= minStep; i--) {
+            for (int i = maxLookaheadIdx; i >= minStep; i--) {
                 if (Thread.interrupted()) return null; // cancelled by the game thread
                 final List<Pair<Vec3, Integer>> candidates = new ArrayList<>();
                 for (int dy : heights) {
@@ -764,22 +820,98 @@ public final class ElytraBehavior implements Helper {
                             : relaxation == 0 ? 2 * minAvoidance : minAvoidance;
 
                     if (this.isHitboxClear(context, dest, growth)) {
+                        if (fallbackTarget == null) {
+                            fallbackTarget = dest;
+                        }
                         // Yaw is trivial, just calculate the rotation required to face the destination
                         final float yaw = RotationUtils.calcRotationFromVec3d(start, dest, ctx.playerRotations()).getYaw();
 
                         final Pair<Float, Boolean> pitch = this.solvePitch(context, dest, relaxation);
                         if (pitch == null) {
-                            solution = new Solution(context, new Rotation(yaw, ctx.playerRotations().getPitch()), null, false, false);
+                            solution = new Solution(context, new Rotation(yaw, ctx.playerRotations().getPitch()), dest, false, false, false);
                             continue;
                         }
 
                         // A solution was found with yaw AND pitch, so just immediately return it.
-                        return new Solution(context, new Rotation(yaw, pitch.first()), dest, true, pitch.second());
+                        return new Solution(context, new Rotation(yaw, pitch.first()), dest, true, pitch.second(), relaxation == 2);
                     }
                 }
             }
         }
+
+        // 2D Lateral Yaw-Bank Evasion fallback when straight-bearing pitch search could not avoid obstacles
+        final Vec3 bankGoal = fallbackTarget != null
+                ? fallbackTarget
+                : path.getVec(Math.min(playerNear + 1, path.size() - 1));
+        final Solution banked = solveLateralYawBank(context, bankGoal);
+        if (banked != null) {
+            return banked;
+        }
         return solution;
+    }
+
+    private static final float[] LATERAL_YAW_BANK_OFFSETS = {15.0F, -15.0F, 30.0F, -30.0F, 45.0F, -45.0F, 60.0F, -60.0F};
+    private static final float[] LATERAL_BANK_PITCHES = {-10.0F, -20.0F, 0.0F, -30.0F, 10.0F, -45.0F, 20.0F};
+
+    private Solution solveLateralYawBank(final SolverContext context, final Vec3 goal) {
+        final Vec3 goalDelta = goal.subtract(context.start);
+        if (goalDelta.lengthSqr() < 1e-4D) {
+            return null;
+        }
+        final Vec3 goalDir = goalDelta.normalize();
+        final float baseYaw = RotationUtils.calcRotationFromVec3d(context.start, goal, ctx.playerRotations()).getYaw();
+        final int simTicks = 5;
+        final int boostedTicks = context.boost.isBoosted() ? simTicks : 0;
+
+        float bestYaw = 0.0F;
+        float bestPitch = 0.0F;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        List<Vec3> bestSteps = null;
+
+        for (float yawOffset : LATERAL_YAW_BANK_OFFSETS) {
+            if (Thread.interrupted()) {
+                return null;
+            }
+            final float candidateYaw = baseYaw + yawOffset;
+            for (float pitch : LATERAL_BANK_PITCHES) {
+                final List<Vec3> steps = simulateFixedYaw(context, goalDelta, candidateYaw, pitch, simTicks, boostedTicks, 0);
+                if (steps == null || steps.size() < 2) {
+                    continue;
+                }
+                final Vec3 last = steps.get(steps.size() - 1);
+                if (last.lengthSqr() < 1e-6D) {
+                    continue;
+                }
+                double score = goalDir.dot(last.normalize()) - Math.abs(yawOffset) * 0.002D;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestYaw = candidateYaw;
+                    bestPitch = pitch;
+                    bestSteps = steps;
+                }
+            }
+        }
+
+        if (bestSteps != null) {
+            this.simulationLine = bestSteps;
+            return new Solution(context, new Rotation(bestYaw, bestPitch).normalize(), goal, true, false, true);
+        }
+        return null;
+    }
+
+    private float probeLateralClearanceBias(final SolverContext context) {
+        final float baseYaw = ctx.playerRotations().getYaw();
+        final Vec3 leftDir = RotationUtils.calcLookDirectionFromRotation(new Rotation(baseYaw - 45.0F, -10.0F));
+        final Vec3 rightDir = RotationUtils.calcLookDirectionFromRotation(new Rotation(baseYaw + 45.0F, -10.0F));
+        final boolean leftClear = this.clearView(context.start, context.start.add(leftDir.scale(10.0D)), context.ignoreLava);
+        final boolean rightClear = this.clearView(context.start, context.start.add(rightDir.scale(10.0D)), context.ignoreLava);
+        if (leftClear && !rightClear) {
+            return -35.0F;
+        }
+        if (rightClear && !leftClear) {
+            return 35.0F;
+        }
+        return 0.0F;
     }
 
     private void tickUseFireworks(final Vec3 start, final Vec3 goingTo, final boolean isBoosted, final boolean forceUseFirework) {
@@ -790,33 +922,88 @@ public final class ElytraBehavior implements Helper {
         if (this.landingMode) {
             return;
         }
-        final boolean useOnDescend = !Baritone.settings().elytraConserveFireworks.value || ctx.player().position().y < goingTo.y + 5;
-        final double currentSpeed = new Vec3(
-                ctx.player().getDeltaMovement().x,
+        final Settings settings = Baritone.settings();
+        final Vec3 motion = ctx.player().getDeltaMovement();
+        final double horizSpeed = Math.hypot(motion.x, motion.z);
+        final double horizDistToTarget = Math.hypot(goingTo.x - start.x, goingTo.z - start.z);
+
+        // Energy-aware glide cruise & firework conservation
+        if (!forceUseFirework && ElytraFlightPhysics.shouldConserveFireworkInGlide(
+                ctx.player().position().y,
+                goingTo.y,
+                horizDistToTarget,
+                horizSpeed,
+                settings.elytraGlideCruise.value,
+                settings.elytraConserveFireworks.value
+        )) {
+            return;
+        }
+
+        final double currentSpeedSq = new Vec3(
+                motion.x,
                 // ignore y component if we are BOTH below where we want to be AND descending
-                ctx.player().position().y < goingTo.y ? Math.max(0, ctx.player().getDeltaMovement().y) : ctx.player().getDeltaMovement().y,
-                ctx.player().getDeltaMovement().z
+                ctx.player().position().y < goingTo.y ? Math.max(0, motion.y) : motion.y,
+                motion.z
         ).lengthSqr();
 
-        final double elytraFireworkSpeed = Baritone.settings().elytraFireworkSpeed.value;
+        double effectiveSpeedThreshold = settings.elytraFireworkSpeed.value;
+        if (settings.elytraCornerSlowdown.value && !forceUseFirework) {
+            double maxTurnDeg = ElytraFlightPhysics.computeMaxUpcomingTurnAngleDeg(
+                    this.pathManager.getPath(),
+                    this.pathManager.getNear(),
+                    24.0D
+            );
+            if (maxTurnDeg > 45.0D) {
+                effectiveSpeedThreshold *= 0.65D;
+            }
+        }
+
         if (this.remainingFireworkTicks <= 0 && (forceUseFirework || (!isBoosted
-                && useOnDescend
-                && (ctx.player().position().y < goingTo.y - 5 || start.distanceTo(new Vec3(goingTo.x + 0.5, ctx.player().position().y, goingTo.z + 0.5)) > 5) // UGH!!!!!!!
-                && currentSpeed < elytraFireworkSpeed * elytraFireworkSpeed))
+                && (ctx.player().position().y < goingTo.y - 5 || start.distanceTo(new Vec3(goingTo.x + 0.5, ctx.player().position().y, goingTo.z + 0.5)) > 5)
+                && currentSpeedSq < effectiveSpeedThreshold * effectiveSpeedThreshold))
         ) {
-            // Prioritize boosting fireworks over regular ones
-            // TODO: Take the minimum boost time into account?
-            if (!baritone.getInventoryBehavior().throwaway(true, ElytraBehavior::isBoostingFireworks) &&
-                    !baritone.getInventoryBehavior().throwaway(true, ElytraBehavior::isFireworks)) {
-                logDirect("no fireworks");
+            final BetterBlockPos dest = this.destination;
+            final double remainingDist = dest != null
+                    ? Math.hypot(dest.x - start.x, dest.z - start.z)
+                    : Double.POSITIVE_INFINITY;
+            final boolean approach = this.pathManager.isComplete() && remainingDist < ElytraInventoryHelper.SHORT_RANGE_FLIGHT1_THRESHOLD;
+            final InteractionHand hand = ElytraInventoryHelper.selectAndPrepareFirework(
+                    this.baritone,
+                    remainingDist,
+                    settings.elytraAllowTightSpaces.value,
+                    approach
+            );
+            if (hand == null) {
+                if (ElytraInventoryHelper.countFireworks(ctx.player()) <= 0) {
+                    logDirect("no fireworks");
+                }
                 return;
             }
-            logVerbose("attempting to use firework" + (forceUseFirework ? " (forced)" : ""));
-            ctx.playerController().processRightClick(ctx.player(), ctx.world(), InteractionHand.MAIN_HAND);
-            this.minimumBoostTicks = 10 * (1 + getFireworkBoost(ctx.player().getItemInHand(InteractionHand.MAIN_HAND)).orElse(0));
+            logVerbose("attempting to use firework" + (forceUseFirework ? " (forced)" : "") + " [" + hand + "]");
+            ctx.playerController().processRightClick(ctx.player(), ctx.world(), hand);
+            this.minimumBoostTicks = 10 * (1 + ElytraInventoryHelper.getFireworkDuration(ctx.player().getItemInHand(hand)).orElse(1));
             this.remainingFireworkTicks = 10;
             this.deployedFireworkLastTick = true;
         }
+    }
+
+    /**
+     * Fires a short Flight-1 (or best available) firework immediately upon flat-ground takeoff.
+     */
+    public boolean fireTakeoffRocket() {
+        if (this.remainingFireworkTicks > 0 || this.remainingSetBackTicks > 0) {
+            return false;
+        }
+        final InteractionHand hand = ElytraInventoryHelper.selectAndPrepareFirework(this.baritone, 0.0D, false, true);
+        if (hand == null) {
+            return false;
+        }
+        logVerbose("launching takeoff firework [" + hand + "]");
+        ctx.playerController().processRightClick(ctx.player(), ctx.world(), hand);
+        this.minimumBoostTicks = 10 * (1 + ElytraInventoryHelper.getFireworkDuration(ctx.player().getItemInHand(hand)).orElse(1));
+        this.remainingFireworkTicks = 10;
+        this.deployedFireworkLastTick = true;
+        return true;
     }
 
     private final class SolverContext {
@@ -827,6 +1014,8 @@ public final class ElytraBehavior implements Helper {
         public final Vec3 motion;
         public final AABB boundingBox;
         public final boolean ignoreLava;
+        public final double baseGravity;
+        public final boolean hasSlowFalling;
         public final FireworkBoost boost;
         public final IAimProcessor aimProcessor;
 
@@ -844,6 +1033,8 @@ public final class ElytraBehavior implements Helper {
             this.motion = ctx.playerMotion();
             this.boundingBox = ctx.player().getBoundingBox();
             this.ignoreLava = ctx.player().isInLava();
+            this.baseGravity = ctx.player().getGravity();
+            this.hasSlowFalling = ctx.player().hasEffect(MobEffects.SLOW_FALLING);
 
             final Integer fireworkTicksExisted;
             if (async && ElytraBehavior.this.deployedFireworkLastTick) {
@@ -878,6 +1069,8 @@ public final class ElytraBehavior implements Helper {
                     && Objects.equals(this.motion, other.motion)
                     && Objects.equals(this.boundingBox, other.boundingBox)
                     && this.ignoreLava == other.ignoreLava
+                    && Double.compare(this.baseGravity, other.baseGravity) == 0
+                    && this.hasSlowFalling == other.hasSlowFalling
                     && Objects.equals(this.boost, other.boost);
         }
     }
@@ -959,34 +1152,20 @@ public final class ElytraBehavior implements Helper {
         public final Vec3 goingTo;
         public final boolean solvedPitch;
         public final boolean forceUseFirework;
+        public final boolean urgent;
 
-        public Solution(SolverContext context, Rotation rotation, Vec3 goingTo, boolean solvedPitch, boolean forceUseFirework) {
+        public Solution(SolverContext context, Rotation rotation, Vec3 goingTo, boolean solvedPitch, boolean forceUseFirework, boolean urgent) {
             this.context = context;
             this.rotation = rotation;
             this.goingTo = goingTo;
             this.solvedPitch = solvedPitch;
             this.forceUseFirework = forceUseFirework;
+            this.urgent = urgent;
         }
     }
 
     public static boolean isFireworks(final ItemStack itemStack) {
-        if (itemStack.getItem() != Items.FIREWORK_ROCKET) {
-            return false;
-        }
-        Fireworks fw = itemStack.get(DataComponents.FIREWORKS);
-        return fw != null && fw.explosions().isEmpty();
-    }
-
-    private static boolean isBoostingFireworks(final ItemStack itemStack) {
-        return getFireworkBoost(itemStack).isPresent();
-    }
-
-    private static OptionalInt getFireworkBoost(final ItemStack itemStack) {
-        Fireworks fw = itemStack.get(DataComponents.FIREWORKS);
-        if (fw != null && fw.explosions().isEmpty()) {
-            return OptionalInt.of(fw.flightDuration());
-        }
-        return OptionalInt.empty();
+        return ElytraInventoryHelper.isSafeFirework(itemStack);
     }
 
     private Optional<FireworkRocketEntity> getAttachedFirework() {
@@ -1224,6 +1403,16 @@ public final class ElytraBehavior implements Helper {
 
     private List<Vec3> simulate(final SolverContext context, final Vec3 goalDelta, final float pitch, final int ticks,
                                 final int ticksBoosted, final int ticksBoostDelay) {
+        return simulateInternal(context, goalDelta, Float.NaN, pitch, ticks, ticksBoosted, ticksBoostDelay);
+    }
+
+    private List<Vec3> simulateFixedYaw(final SolverContext context, final Vec3 goalDelta, final float fixedYaw,
+                                        final float pitch, final int ticks, final int ticksBoosted, final int ticksBoostDelay) {
+        return simulateInternal(context, goalDelta, fixedYaw, pitch, ticks, ticksBoosted, ticksBoostDelay);
+    }
+
+    private List<Vec3> simulateInternal(final SolverContext context, final Vec3 goalDelta, final float fixedYaw,
+                                        final float pitch, final int ticks, final int ticksBoosted, final int ticksBoostDelay) {
         final ITickableAimProcessor aimProcessor = context.aimProcessor.fork();
         Vec3 delta = goalDelta;
         Vec3 motion = context.motion;
@@ -1233,23 +1422,20 @@ public final class ElytraBehavior implements Helper {
         int remainingTicksBoosted = ticksBoosted;
 
         for (int i = 0; i < ticks; i++) {
-            final double cx = hitbox.minX + (hitbox.maxX - hitbox.minX) * 0.5D;
-            final double cz = hitbox.minZ + (hitbox.maxZ - hitbox.minZ) * 0.5D;
             if (delta.lengthSqr() < 1) {
                 break;
             }
-            final Rotation rotation = aimProcessor.nextRotation(
-                    RotationUtils.calcRotationFromVec3d(Vec3.ZERO, delta, ctx.playerRotations()).withPitch(pitch)
-            );
+            final Rotation targetRot = Float.isNaN(fixedYaw)
+                    ? RotationUtils.calcRotationFromVec3d(Vec3.ZERO, delta, ctx.playerRotations()).withPitch(pitch)
+                    : new Rotation(fixedYaw, pitch);
+            final Rotation rotation = aimProcessor.nextRotation(targetRot);
             final Vec3 lookDirection = RotationUtils.calcLookDirectionFromRotation(rotation);
 
-            motion = step(motion, lookDirection, rotation.getPitch());
+            motion = ElytraFlightPhysics.step(motion, lookDirection, rotation.getPitch(), context.baseGravity, context.hasSlowFalling);
             delta = delta.subtract(motion);
 
             // Collision box while the player is in motion, with additional padding for safety
             // Use expandTowards for directional swept volume (fixes #5049)
-            // expandTowards handles negative vectors correctly (unlike inflate)
-            // and provides full swept volume coverage (unlike move)
             final AABB inMotion = hitbox.expandTowards(motion.x, motion.y, motion.z).inflate(0.01);
 
             int xmin = fastFloor(inMotion.minX);
@@ -1284,45 +1470,6 @@ public final class ElytraBehavior implements Helper {
         return displacement;
     }
 
-    private static Vec3 step(final Vec3 motion, final Vec3 lookDirection, final float pitch) {
-        double motionX = motion.x;
-        double motionY = motion.y;
-        double motionZ = motion.z;
-
-        float pitchRadians = pitch * RotationUtils.DEG_TO_RAD_F;
-        double pitchBase2 = Math.sqrt(lookDirection.x * lookDirection.x + lookDirection.z * lookDirection.z);
-        double flatMotion = Math.sqrt(motionX * motionX + motionZ * motionZ);
-        double thisIsAlwaysOne = lookDirection.length();
-        float pitchBase3 = Mth.cos(pitchRadians);
-        //System.out.println("always the same lol " + -pitchBase + " " + pitchBase3);
-        //System.out.println("always the same lol " + Math.abs(pitchBase3) + " " + pitchBase2);
-        //System.out.println("always 1 lol " + thisIsAlwaysOne);
-        pitchBase3 = (float) ((double) pitchBase3 * (double) pitchBase3 * Math.min(1, thisIsAlwaysOne / 0.4));
-        motionY += -0.08 + (double) pitchBase3 * 0.06;
-        if (motionY < 0 && pitchBase2 > 0) {
-            double speedModifier = motionY * -0.1 * (double) pitchBase3;
-            motionY += speedModifier;
-            motionX += lookDirection.x * speedModifier / pitchBase2;
-            motionZ += lookDirection.z * speedModifier / pitchBase2;
-        }
-        if (pitchRadians < 0) { // if you are looking down (below level)
-            double anotherSpeedModifier = flatMotion * (double) (-Mth.sin(pitchRadians)) * 0.04;
-            motionY += anotherSpeedModifier * 3.2;
-            motionX -= lookDirection.x * anotherSpeedModifier / pitchBase2;
-            motionZ -= lookDirection.z * anotherSpeedModifier / pitchBase2;
-        }
-        if (pitchBase2 > 0) { // this is always true unless you are looking literally straight up (let's just say the bot will never do that)
-            motionX += (lookDirection.x / pitchBase2 * flatMotion - motionX) * 0.1;
-            motionZ += (lookDirection.z / pitchBase2 * flatMotion - motionZ) * 0.1;
-        }
-        motionX *= 0.99f;
-        motionY *= 0.98f;
-        motionZ *= 0.99f;
-        //System.out.println(motionX + " " + motionY + " " + motionZ);
-
-        return new Vec3(motionX, motionY, motionZ);
-    }
-
     // any call to this must be done with the lock held
     private boolean passable(int x, int y, int z, boolean ignoreLava) {
         if (ignoreLava) {
@@ -1334,6 +1481,9 @@ public final class ElytraBehavior implements Helper {
     }
 
     private void tickInventoryTransactions() {
+        if (ctx.player() == null || ctx.player().containerMenu != ctx.player().inventoryMenu) {
+            return;
+        }
         if (invTickCountdown <= 0) {
             Runnable r = invTransactionQueue.poll();
             if (r != null) {
@@ -1345,39 +1495,92 @@ public final class ElytraBehavior implements Helper {
     }
 
     private void queueWindowClick(int windowId, int slotId, int button, ContainerInput type) {
-        invTransactionQueue.add(() -> ctx.playerController().windowClick(windowId, slotId, button, type, ctx.player()));
+        invTransactionQueue.add(() -> {
+            if (ctx.player() != null && ctx.player().containerMenu == ctx.player().inventoryMenu) {
+                ctx.playerController().windowClick(windowId, slotId, button, type, ctx.player());
+            }
+        });
     }
 
-    private int findGoodElytra() {
-        NonNullList<ItemStack> invy = ctx.player().getInventory().getNonEquipmentItems();
-        for (int i = 0; i < invy.size(); i++) {
-            ItemStack slot = invy.get(i);
-            if (slot.getItem() == Items.ELYTRA && (slot.getMaxDamage() - slot.getDamageValue()) > Baritone.settings().elytraMinimumDurability.value) {
-                return i;
-            }
-        }
-        return -1;
+    private void queueChestSlotSwap(int invSlot) {
+        final int CHEST_SLOT = 6;
+        final int slotId = invSlot < 9 ? invSlot + 36 : invSlot;
+        final int windowId = ctx.player().inventoryMenu.containerId;
+        queueWindowClick(windowId, slotId, 0, ContainerInput.PICKUP);
+        queueWindowClick(windowId, CHEST_SLOT, 0, ContainerInput.PICKUP);
+        queueWindowClick(windowId, slotId, 0, ContainerInput.PICKUP);
+        this.elytraSwapGraceTicks = Math.max(10, 4 * (Baritone.settings().ticksBetweenInventoryMoves.value + 1));
     }
 
     private void trySwapElytra() {
-        if (!Baritone.settings().elytraAutoSwap.value || !invTransactionQueue.isEmpty()) {
+        if (!Baritone.settings().elytraAutoSwap.value
+                || !invTransactionQueue.isEmpty()
+                || ctx.player().containerMenu != ctx.player().inventoryMenu) {
             return;
         }
 
+        final int minDur = Baritone.settings().elytraMinimumDurability.value;
         ItemStack chest = ctx.player().getItemBySlot(EquipmentSlot.CHEST);
-        if (chest.getItem() != Items.ELYTRA
-                || chest.getMaxDamage() - chest.getDamageValue() > Baritone.settings().elytraMinimumDurability.value) {
+        if (!ElytraInventoryHelper.isWearingUsableGlider(ctx.player(), 1)
+                || ElytraInventoryHelper.isUsableGlider(chest, minDur)) {
             return;
         }
 
-        int goodElytraSlot = findGoodElytra();
+        int goodElytraSlot = ElytraInventoryHelper.findGoodGliderSlot(ctx.player(), minDur);
         if (goodElytraSlot != -1) {
-            final int CHEST_SLOT = 6;
-            final int slotId = goodElytraSlot < 9 ? goodElytraSlot + 36 : goodElytraSlot;
-            queueWindowClick(ctx.player().inventoryMenu.containerId, slotId, 0, ContainerInput.PICKUP);
-            queueWindowClick(ctx.player().inventoryMenu.containerId, CHEST_SLOT, 0, ContainerInput.PICKUP);
-            queueWindowClick(ctx.player().inventoryMenu.containerId, slotId, 0, ContainerInput.PICKUP);
+            queueChestSlotSwap(goodElytraSlot);
         }
+    }
+
+    /**
+     * Equips an elytra/glider from inventory into the chest slot prior to takeoff when {@code elytraAutoEquip}
+     * is enabled, remembering the swapped chestplate slot for restoration after safe landing.
+     *
+     * @return {@code true} if the player is already wearing a usable glider, {@code false} if a swap was queued
+     *         or no usable glider is available.
+     */
+    public boolean tryEquipGliderForTakeoff() {
+        final int minDur = Baritone.settings().elytraMinimumDurability.value;
+        if (ElytraInventoryHelper.isWearingUsableGlider(ctx.player(), minDur)) {
+            return true;
+        }
+        if (!Baritone.settings().elytraAutoEquip.value
+                || !invTransactionQueue.isEmpty()
+                || ctx.player().containerMenu != ctx.player().inventoryMenu) {
+            return false;
+        }
+        int goodSlot = ElytraInventoryHelper.findGoodGliderSlot(ctx.player(), minDur);
+        if (goodSlot == -1) {
+            return false;
+        }
+        ItemStack currentChest = ctx.player().getItemBySlot(EquipmentSlot.CHEST);
+        if (!currentChest.isEmpty() && !ElytraInventoryHelper.isUsableGlider(currentChest, 0)) {
+            this.savedChestplateInvSlot = goodSlot;
+        }
+        queueChestSlotSwap(goodSlot);
+        return false;
+    }
+
+    /**
+     * Restores a previously swapped chestplate after a safe landing when {@code elytraAutoEquip} is enabled.
+     */
+    public boolean tryRestoreSavedChestplate() {
+        if (!Baritone.settings().elytraAutoEquip.value
+                || this.savedChestplateInvSlot < 0
+                || !invTransactionQueue.isEmpty()
+                || ctx.player().containerMenu != ctx.player().inventoryMenu) {
+            return false;
+        }
+        int slot = this.savedChestplateInvSlot;
+        this.savedChestplateInvSlot = -1;
+        if (slot < ctx.player().getInventory().getNonEquipmentItems().size()) {
+            ItemStack candidate = ctx.player().getInventory().getNonEquipmentItems().get(slot);
+            if (!candidate.isEmpty() && !ElytraInventoryHelper.isUsableGlider(candidate, 0)) {
+                queueChestSlotSwap(slot);
+                return true;
+            }
+        }
+        return false;
     }
 
     void logVerbose(String message) {

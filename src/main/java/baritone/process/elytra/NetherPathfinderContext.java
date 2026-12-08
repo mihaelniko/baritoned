@@ -28,7 +28,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.BitStorage;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -147,7 +149,7 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
                 event.getBlocks().forEach(pair -> {
                     BlockPos pos = pair.first().below(minY);
                     if (pos.getY() < 0 || pos.getY() >= 384) return;
-                    boolean isSolid = !pair.second().isAir();
+                    boolean isSolid = !isPassableForElytra(pair.second());
                     chunk.setBlock(pos.getX() & 15, pos.getY(), pos.getZ() & 15, isSolid);
                 });
             } finally {
@@ -158,10 +160,14 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
 
     public CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst) {
         boolean generate = Baritone.settings().elytraPredictTerrain.value && this.dimension == Level.NETHER;
-        return pathFindAsync(src, dst, generate, Baritone.settings().elytraAllowTightSpaces.value);
+        return pathFindAsync(src, dst, generate, Baritone.settings().elytraAllowTightSpaces.value, Baritone.settings().elytraRefinePath.value);
     }
 
     CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst, final boolean generate, final boolean allowTightSpaces) {
+        return pathFindAsync(src, dst, generate, allowTightSpaces, false);
+    }
+
+    CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst, final boolean generate, final boolean allowTightSpaces, final boolean refine) {
         final BlockPos adjustedSrc = src.below(minY);
         final BlockPos adjustedDst = dst.below(minY);
         return CompletableFuture.supplyAsync(() -> {
@@ -171,7 +177,7 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
                         adjustedSrc.getX(), adjustedSrc.getY(), adjustedSrc.getZ(),
                         adjustedDst.getX(), adjustedDst.getY(), adjustedDst.getZ(),
                         !allowTightSpaces, // atleastX4
-                        false, // refine
+                        refine, // refine
                         10000, // timeoutMs
                         !generate, // useAirIfChunkNotLoaded
                         // TODO: Determine appropriate cost value
@@ -326,6 +332,33 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
         return this.maxHeight;
     }
 
+    /**
+     * Unified elytra octree passability rule used by both chunk packing and live block updates.
+     * Treats air variants ({@code AIR}, {@code CAVE_AIR}, {@code VOID_AIR}) and non-colliding,
+     * non-fluid, non-hazardous foliage/decorations (grass, flowers, torches, nether roots/sprouts,
+     * mushrooms, signs, vines, etc.) as passable, while keeping liquids, cobwebs, powder snow,
+     * sweet berry bushes, fire, and all collidable blocks solid so elytra steers clear of them.
+     */
+    public static boolean isPassableForElytra(BlockState state) {
+        if (state == null || state.isAir()) {
+            return true;
+        }
+        if (!state.getFluidState().isEmpty()) {
+            return false;
+        }
+        final Block block = state.getBlock();
+        if (block == Blocks.COBWEB
+                || block == Blocks.POWDER_SNOW
+                || block == Blocks.SWEET_BERRY_BUSH
+                || block == Blocks.FIRE
+                || block == Blocks.SOUL_FIRE
+                || block == Blocks.WITHER_ROSE
+                || block == Blocks.BUBBLE_COLUMN) {
+            return false;
+        }
+        return state.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
+    }
+
     private static void writeChunkData(LevelChunk chunk, Chunk packed) {
         try {
             LevelChunkSection[] chunkInternalStorageArray = chunk.getSections();
@@ -340,20 +373,24 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
                 IPalettedContainer.IData<BlockState> data = iPalettedContainer.getData();
                 if (data == null) continue;
                 var palette = data.getPalette();
-                // Mushrooms spawn on the roof and writing them as solid will cause pages to be unnecessarily allocated.
-                // idFor can't be used because it may update the palette
-                int airId = -1;
-                int caveAirId = -1;
-                int redMushroomId = -1;
-                int brownMushroomId = -1;
-                for (int i = 0; i < palette.getSize(); i++) {
+                final int paletteSize = palette.getSize();
+                final boolean[] passableById = new boolean[paletteSize];
+                boolean anyPassable = false;
+                boolean allPassable = true;
+                for (int i = 0; i < paletteSize; i++) {
                     BlockState bs = palette.valueFor(i);
-                    if (bs == Blocks.AIR.defaultBlockState()) airId = i;
-                    else if (bs == Blocks.CAVE_AIR.defaultBlockState()) caveAirId = i;
-                    else if (bs == Blocks.RED_MUSHROOM.defaultBlockState()) redMushroomId = i;
-                    else if (bs == Blocks.BROWN_MUSHROOM.defaultBlockState()) brownMushroomId = i;
+                    boolean passable = isPassableForElytra(bs);
+                    passableById[i] = passable;
+                    if (passable) {
+                        anyPassable = true;
+                    } else {
+                        allPassable = false;
+                    }
                 }
-                if (airId == -1 & caveAirId == -1) {
+                if (allPassable) {
+                    continue;
+                }
+                if (!anyPassable) {
                     packed.fillSection(y0, true);
                     continue;
                 }
@@ -370,14 +407,15 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
                     long l = longArray[i];
                     for (int offset = 0; offset <= (64 - bitsPerEntry) && idx < arraySize; offset += bitsPerEntry, ++idx) {
                         int value = (int) ((l >> offset) & maxEntryValue);
+                        if (value < paletteSize && passableById[value]) {
+                            continue;
+                        }
                         int x = (idx & 15);
                         int y = yReal + (idx >> 8);
                         int z = ((idx >> 4) & 15);
 
                         // Avoid unnecessary writes that may trigger a page allocation
-                        if (!(value == airId | value == caveAirId) & value != redMushroomId & value != brownMushroomId) {
-                            packed.setBlock(x, y, z, true);
-                        }
+                        packed.setBlock(x, y, z, true);
                     }
                 }
             }
