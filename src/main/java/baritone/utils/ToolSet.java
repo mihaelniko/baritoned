@@ -32,11 +32,13 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.item.enchantment.Repairable;
 import net.minecraft.world.item.enchantment.effects.EnchantmentAttributeEffect;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.function.ToDoubleFunction;
 
 /**
@@ -67,6 +69,7 @@ public class ToolSet {
     private static final List<TagKey<Item>> materialTagsPriorityList = List.of(
         ItemTags.WOODEN_TOOL_MATERIALS,
         ItemTags.STONE_TOOL_MATERIALS,
+        ItemTags.COPPER_TOOL_MATERIALS,
         ItemTags.IRON_TOOL_MATERIALS,
         ItemTags.GOLD_TOOL_MATERIALS,
         ItemTags.DIAMOND_TOOL_MATERIALS,
@@ -92,7 +95,9 @@ public class ToolSet {
      * @return the speed of how fast we'll mine it. 1/(time in ticks)
      */
     public double getStrVsBlock(BlockState state) {
-        return breakStrengthCache.computeIfAbsent(state.getBlock(), backendCalculation);
+        synchronized (breakStrengthCache) {
+            return breakStrengthCache.computeIfAbsent(state.getBlock(), backendCalculation);
+        }
     }
 
     /**
@@ -100,14 +105,33 @@ public class ToolSet {
      * If all else is equal, we want to prefer the tool with the lowest material cost.
      * i.e. we want to prefer a wooden pickaxe over a stone pickaxe, if all else is equal.
      * @param itemStack a possibly empty ItemStack
-     * @return values from 0 up
+     * @return -1 for empty/non-damageable items, or 0 up for damageable tools
      */
-    private int getMaterialCost(ItemStack itemStack) {
-        for (int i = 0; i < materialTagsPriorityList.size(); i++) {
-            final TagKey<Item> tag = materialTagsPriorityList.get(i);
-            if (itemStack.is(tag)) return i;
+    static int getMaterialCost(ItemStack itemStack) {
+        if (itemStack.isEmpty() || !itemStack.isDamageableItem()) {
+            return -1;
         }
-        return -1;
+        Repairable repairable = itemStack.get(DataComponents.REPAIRABLE);
+        if (repairable != null) {
+            Optional<TagKey<Item>> tagKey = repairable.items().unwrapKey();
+            if (tagKey.isPresent()) {
+                int idx = materialTagsPriorityList.indexOf(tagKey.get());
+                if (idx >= 0) {
+                    return idx;
+                }
+            }
+            if (repairable.items().isBound()) {
+                for (int i = 0; i < materialTagsPriorityList.size(); i++) {
+                    final TagKey<Item> tag = materialTagsPriorityList.get(i);
+                    for (Holder<Item> holder : repairable.items()) {
+                        if (holder.is(tag)) {
+                            return i;
+                        }
+                    }
+                }
+            }
+        }
+        return materialTagsPriorityList.size();
     }
 
     public boolean hasSilkTouch(ItemStack stack) {

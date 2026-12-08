@@ -146,7 +146,7 @@ public class MovementDiagonal extends Movement {
             frostWalker &= !context.assumeWalkOnWater; // do this after checking for descends because jesus can't prevent the water from freezing, it just prevents us from relying on the water freezing
         }
         BlockState startState = context.get(x, y, z);
-        if (isBlockingDoor(startState, x, z, destX, destZ) || isBlockingDoor(ascend ? destIntoUpper : destInto, destX, destZ, x, y)) {
+        if (isBlockingDoor(startState, x, z, destX, destZ) || isBlockingDoor(ascend ? destIntoUpper : destInto, destX, destZ, x, z)) {
             return; // Easier to just traverse instead
         }
         double multiplier = WALK_ONE_BLOCK_COST;
@@ -221,36 +221,38 @@ public class MovementDiagonal extends Movement {
             res.y = y + 1;
             return;
         }
-        double optionA = MovementHelper.getMiningDurationTicks(context, x, y, destZ, pb0, false);
-        double optionB = MovementHelper.getMiningDurationTicks(context, destX, y, z, pb2, false);
-        optionA += isBlockingDoor(pb0, x, destZ, destX, z) ? 1 : 0;
-        optionB += isBlockingDoor(pb2, destX, z, x, destZ) ? 1 : 0;
-        if (optionA != 0 && optionB != 0) {
-            // check these one at a time -- if pb0 and pb2 were nonzero, we already know that (optionA != 0 && optionB != 0)
+        boolean blockedA = !MovementHelper.canWalkThrough(context, x, y, destZ, pb0) || isBlockingDoor(pb0, x, destZ, destX, z);
+        boolean blockedB = !MovementHelper.canWalkThrough(context, destX, y, z, pb2) || isBlockingDoor(pb2, destX, z, x, destZ);
+        if (blockedA && blockedB) {
+            // check these one at a time -- if pb0 and pb2 are both blocked, we already know that (blockedA && blockedB)
             // so no need to check pb1 as well, might as well return early here
             return;
         }
         BlockState pb1 = context.get(x, y + 1, destZ);
-        optionA += MovementHelper.getMiningDurationTicks(context, x, y + 1, destZ, pb1, true);
-        if (optionA != 0 && optionB != 0) {
-            // same deal, if pb1 makes optionA nonzero and option B already was nonzero, pb3 can't affect the result
-            return;
+        if (!blockedA && !MovementHelper.canWalkThrough(context, x, y + 1, destZ, pb1)) {
+            blockedA = true;
+            if (blockedB) {
+                // same deal, if pb1 blocks A and B is already blocked, pb3 can't affect the result
+                return;
+            }
         }
         BlockState pb3 = context.get(destX, y + 1, z);
-        if (optionA == 0 && ((MovementHelper.avoidWalkingInto(pb2) && pb2.getBlock() != Blocks.WATER) || MovementHelper.avoidWalkingInto(pb3))) {
-            // at this point we're done calculating optionA, so we can check if it's actually possible to edge around in that direction
+        if (!blockedA && ((MovementHelper.avoidWalkingInto(pb2) && pb2.getBlock() != Blocks.WATER) || MovementHelper.avoidWalkingInto(pb3))) {
+            // at this point we're done calculating blockedA, so we can check if it's actually possible to edge around in that direction
             return;
         }
-        optionB += MovementHelper.getMiningDurationTicks(context, destX, y + 1, z, pb3, true);
-        if (optionA != 0 && optionB != 0) {
-            // and finally, if the cost is nonzero for both ways to approach this diagonal, it's not possible
+        if (!blockedB && !MovementHelper.canWalkThrough(context, destX, y + 1, z, pb3)) {
+            blockedB = true;
+            if (blockedA) {
+                // and finally, if both ways to approach this diagonal are blocked, it's not possible
+                return;
+            }
+        }
+        if (!blockedB && ((MovementHelper.avoidWalkingInto(pb0) && pb0.getBlock() != Blocks.WATER) || MovementHelper.avoidWalkingInto(pb1))) {
+            // and now that blockedB is fully calculated, see if we can edge around that way
             return;
         }
-        if (optionB == 0 && ((MovementHelper.avoidWalkingInto(pb0) && pb0.getBlock() != Blocks.WATER) || MovementHelper.avoidWalkingInto(pb1))) {
-            // and now that option B is fully calculated, see if we can edge around that way
-            return;
-        }
-        if (optionA != 0 || optionB != 0) {
+        if (blockedA || blockedB) {
             multiplier *= SQRT_2 - 0.001; // TODO tune
             if (MovementHelper.isClimbable(startIn)) {
                 // edging around doesn't work if doing so would climb a ladder or vine instead of moving sideways

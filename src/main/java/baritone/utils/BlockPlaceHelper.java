@@ -45,14 +45,24 @@ public class BlockPlaceHelper {
         if (!rightClickRequested || ctx.player().isHandsBusy() || mouseOver == null || mouseOver.getType() != HitResult.Type.BLOCK) {
             return;
         }
-        rightClickTimer = Baritone.settings().rightClickSpeed.value - BASE_PLACE_DELAY;
         for (InteractionHand hand : InteractionHand.values()) {
-            if (ctx.playerController().processRightClickBlock(ctx.player(), ctx.world(), hand, (BlockHitResult) mouseOver) == InteractionResult.SUCCESS) {
-                ctx.player().swing(hand, SwingAnimation.DEFAULT, false);
+            InteractionResult result = ctx.playerController().processRightClickBlock(ctx.player(), ctx.world(), hand, (BlockHitResult) mouseOver);
+            if (result.consumesAction()) {
+                rightClickTimer = Baritone.settings().rightClickSpeed.value - BASE_PLACE_DELAY;
+                if (result instanceof InteractionResult.Success success && success.swingSource() == InteractionResult.SwingSource.PREDICTED) {
+                    ctx.player().swing(hand, SwingAnimation.DEFAULT, false);
+                }
                 return;
             }
-            if (!ctx.player().getItemInHand(hand).isEmpty() && ctx.playerController().processRightClick(ctx.player(), ctx.world(), hand) == InteractionResult.SUCCESS) {
-                return;
+            if (!ctx.player().getItemInHand(hand).isEmpty()) {
+                InteractionResult useResult = ctx.playerController().processRightClick(ctx.player(), ctx.world(), hand);
+                if (useResult.consumesAction()) {
+                    rightClickTimer = Baritone.settings().rightClickSpeed.value - BASE_PLACE_DELAY;
+                    if (useResult instanceof InteractionResult.Success success && success.swingSource() == InteractionResult.SwingSource.PREDICTED) {
+                        ctx.player().swing(hand, SwingAnimation.DEFAULT, false);
+                    }
+                    return;
+                }
             }
         }
     }

@@ -163,7 +163,7 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block == Blocks.BIG_DRIPLEAF) {
             return NO;
         }
-        if (block == Blocks.POWDER_SNOW) {
+        if (block == Blocks.POWDER_SNOW || block == Blocks.WITHER_ROSE) {
             return NO;
         }
         if (Baritone.settings().blocksToAvoid.value.contains(block)) {
@@ -255,6 +255,13 @@ public interface MovementHelper extends ActionCosts, Helper {
                 || block == Blocks.VINE
                 || block == Blocks.LADDER
                 || block == Blocks.COCOA
+                || block == Blocks.POWDER_SNOW
+                || block == Blocks.SWEET_BERRY_BUSH
+                || block == Blocks.WITHER_ROSE
+                || block == Blocks.POINTED_DRIPSTONE
+                || block == Blocks.CAVE_VINES
+                || block == Blocks.CAVE_VINES_PLANT
+                || (block instanceof CampfireBlock && state.getValue(CampfireBlock.LIT))
                 || block instanceof AzaleaBlock
                 || block instanceof DoorBlock
                 || block instanceof FenceGateBlock
@@ -364,6 +371,12 @@ public interface MovementHelper extends ActionCosts, Helper {
                 || (block == Blocks.MAGMA_BLOCK && !Baritone.settings().allowWalkOnMagmaBlocks.value)
                 || block == Blocks.CACTUS
                 || block == Blocks.SWEET_BERRY_BUSH
+                || block == Blocks.POWDER_SNOW
+                || block == Blocks.WITHER_ROSE
+                || block == Blocks.POINTED_DRIPSTONE
+                || block == Blocks.CAVE_VINES
+                || block == Blocks.CAVE_VINES_PLANT
+                || (block instanceof CampfireBlock && state.getValue(CampfireBlock.LIT))
                 || block instanceof BaseFireBlock
                 || block == Blocks.END_PORTAL
                 || block == Blocks.COBWEB
@@ -406,7 +419,7 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block == Blocks.LADDER || (isClimbable(block) && Baritone.settings().allowVines.value)) { // TODO reconsider this
             return YES;
         }
-        if (block == Blocks.FARMLAND || block == Blocks.DIRT_PATH || block == Blocks.SOUL_SAND) {
+        if (block == Blocks.FARMLAND || block == Blocks.DIRT_PATH || block == Blocks.SOUL_SAND || block == Blocks.MUD) {
             return YES;
         }
         if (block == Blocks.ENDER_CHEST || block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST) {
@@ -859,7 +872,7 @@ public interface MovementHelper extends ActionCosts, Helper {
                     return PlaceResult.NO_OPTION;
                 }
                 double faceX = (placeAt.getX() + against1.getX() + 1.0D) * 0.5D;
-                double faceY = (placeAt.getY() + against1.getY() + 0.5D) * 0.5D;
+                double faceY = (placeAt.getY() + against1.getY() + 1.0D) * 0.5D;
                 double faceZ = (placeAt.getZ() + against1.getZ() + 1.0D) * 0.5D;
                 Rotation place = RotationUtils.calcRotationFromVec3d(wouldSneak ? RayTraceUtils.inferSneakingEyePosition(ctx.player()) : ctx.playerHead(), new Vec3(faceX, faceY, faceZ), ctx.playerRotations());
                 Rotation actual = baritone.getLookBehavior().getAimProcessor().peekRotation(place);
