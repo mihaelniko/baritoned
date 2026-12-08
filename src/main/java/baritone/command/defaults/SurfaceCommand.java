@@ -27,7 +27,7 @@ import baritone.api.utils.BetterBlockPos;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
-import net.minecraft.world.level.block.AirBlock;
+import net.minecraft.world.level.Level;
 
 public class SurfaceCommand extends Command {
 
@@ -37,28 +37,43 @@ public class SurfaceCommand extends Command {
 
     @Override
     public void execute(String label, IArgConsumer args) throws CommandException {
+        args.requireMax(0);
         final BetterBlockPos playerPos = ctx.playerFeet();
-        final int surfaceLevel = ctx.world().getSeaLevel();
-        final int worldHeight = ctx.world().getHeight();
+        final Level world = ctx.world();
+        final int surfaceLevel = world.getSeaLevel();
+        final int worldMaxY = world.getMaxY();
 
-        // Ensure this command will not run if you are above the surface level and the block above you is air
-        // As this would imply that your are already on the open surface
-        if (playerPos.getY() > surfaceLevel && ctx.world().getBlockState(playerPos.above()).getBlock() instanceof AirBlock) {
+        // Ensure this command will not run if you are already on the open surface at or above sea level
+        if (playerPos.getY() >= surfaceLevel && world.canSeeSky(playerPos.above())) {
             logDirect("Already at surface");
             return;
         }
 
         final int startingYPos = Math.max(playerPos.getY(), surfaceLevel);
+        BetterBlockPos skyCandidate = null;
+        BetterBlockPos highestOpenCandidate = null;
 
-        for (int currentIteratedY = startingYPos; currentIteratedY < worldHeight; currentIteratedY++) {
+        for (int currentIteratedY = startingYPos; currentIteratedY <= worldMaxY; currentIteratedY++) {
             final BetterBlockPos newPos = new BetterBlockPos(playerPos.getX(), currentIteratedY, playerPos.getZ());
-
-            if (!(ctx.world().getBlockState(newPos).getBlock() instanceof AirBlock) && newPos.getY() > playerPos.getY()) {
-                Goal goal = new GoalBlock(newPos.above());
-                logDirect(String.format("Going to: %s", goal.toString()));
-                baritone.getCustomGoalProcess().setGoalAndPath(goal);
-                return;
+            if (newPos.getY() <= playerPos.getY()) {
+                continue;
             }
+            if (!world.getBlockState(newPos).isAir()
+                    && world.getBlockState(newPos.above()).isAir()
+                    && world.getBlockState(newPos.above(2)).isAir()) {
+                if (world.canSeeSky(newPos.above())) {
+                    skyCandidate = newPos;
+                    break;
+                }
+                highestOpenCandidate = newPos;
+            }
+        }
+        BetterBlockPos chosen = skyCandidate != null ? skyCandidate : highestOpenCandidate;
+        if (chosen != null) {
+            Goal goal = new GoalBlock(chosen.above());
+            logDirect(String.format("Going to: %s", goal.toString()));
+            baritone.getCustomGoalProcess().setGoalAndPath(goal);
+            return;
         }
         logDirect("No higher location found");
     }

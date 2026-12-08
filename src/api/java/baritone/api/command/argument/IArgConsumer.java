@@ -382,6 +382,18 @@ public interface IArgConsumer {
      */
     <T, D extends IDatatypeFor<T>> T peekDatatypeForOrNull(Class<D> datatype);
 
+    default <T, D extends IDatatypeFor<T>> T peekDatatypeFor(D datatype) throws CommandInvalidTypeException, CommandNotEnoughArgumentsException {
+        return copy().getDatatypeFor(datatype);
+    }
+
+    default <T, D extends IDatatypeFor<T>> T peekDatatypeForOrDefault(D datatype, T def) {
+        return copy().getDatatypeForOrDefault(datatype, def);
+    }
+
+    default <T, D extends IDatatypeFor<T>> T peekDatatypeForOrNull(D datatype) {
+        return peekDatatypeForOrDefault(datatype, null);
+    }
+
     /**
      * Gets the next argument and returns it. This consumes the first argument so that subsequent calls will return
      * later arguments

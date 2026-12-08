@@ -19,6 +19,7 @@ package baritone.behavior;
 
 import baritone.Baritone;
 import baritone.api.cache.IWaypoint;
+import baritone.api.cache.IWorldData;
 import baritone.api.cache.Waypoint;
 import baritone.api.event.events.BlockInteractEvent;
 import baritone.api.utils.BetterBlockPos;
@@ -49,16 +50,21 @@ public class WaypointBehavior extends Behavior {
         if (!Baritone.settings().doBedWaypoints.value)
             return;
         if (event.getType() == BlockInteractEvent.Type.USE) {
+            IWorldData currentWorld = baritone.getWorldProvider().getCurrentWorld();
+            if (currentWorld == null) {
+                return;
+            }
             BetterBlockPos pos = BetterBlockPos.from(event.getPos());
-            BlockState state = BlockStateInterface.get(ctx, pos);
+            BlockStateInterface bsi = baritone.bsi != null ? baritone.bsi : new BlockStateInterface(ctx);
+            BlockState state = bsi.get0(pos);
             if (state.getBlock() instanceof BedBlock) {
                 if (state.getValue(BedBlock.PART) == BedPart.FOOT) {
                     pos = pos.relative(state.getValue(BedBlock.FACING));
                 }
-                Set<IWaypoint> waypoints = baritone.getWorldProvider().getCurrentWorld().getWaypoints().getByTag(IWaypoint.Tag.BED);
+                Set<IWaypoint> waypoints = currentWorld.getWaypoints().getByTag(IWaypoint.Tag.BED);
                 boolean exists = waypoints.stream().map(IWaypoint::getLocation).filter(pos::equals).findFirst().isPresent();
                 if (!exists) {
-                    baritone.getWorldProvider().getCurrentWorld().getWaypoints().addWaypoint(new Waypoint("bed", Waypoint.Tag.BED, pos));
+                    currentWorld.getWaypoints().addWaypoint(new Waypoint("bed", Waypoint.Tag.BED, pos));
                 }
             }
         }
@@ -68,8 +74,12 @@ public class WaypointBehavior extends Behavior {
     public void onPlayerDeath() {
         if (!Baritone.settings().doDeathWaypoints.value)
             return;
+        IWorldData currentWorld = baritone.getWorldProvider().getCurrentWorld();
+        if (currentWorld == null) {
+            return;
+        }
         Waypoint deathWaypoint = new Waypoint("death", Waypoint.Tag.DEATH, ctx.playerFeet());
-        baritone.getWorldProvider().getCurrentWorld().getWaypoints().addWaypoint(deathWaypoint);
+        currentWorld.getWaypoints().addWaypoint(deathWaypoint);
         MutableComponent component = Component.literal("Death position saved.");
         component.setStyle(component.getStyle()
                 .withColor(ChatFormatting.WHITE)

@@ -43,6 +43,7 @@ import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static baritone.api.pathing.movement.ActionCosts.COST_INF;
@@ -54,14 +55,15 @@ import static baritone.api.pathing.movement.ActionCosts.COST_INF;
  */
 public final class MineProcess extends BaritoneProcessHelper implements IMineProcess {
 
-    private BlockOptionalMetaLookup filter;
-    private List<BlockPos> knownOreLocations;
+    private volatile BlockOptionalMetaLookup filter;
+    private volatile List<BlockPos> knownOreLocations;
     private List<BlockPos> blacklist; // inaccessible
     private Map<BlockPos, Long> anticipatedDrops;
     private BlockPos branchPoint;
     private GoalRunAway branchPointRunaway;
     private int desiredQuantity;
     private int tickCount;
+    private final AtomicBoolean scanInFlight = new AtomicBoolean(false);
 
     public MineProcess(Baritone baritone) {
         super(baritone);
@@ -107,8 +109,18 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         List<BlockPos> curr = new ArrayList<>(knownOreLocations);
         // rescan does nothing in legit mode, so don't copy the chunk provider and spin up a thread for it to do nothing
         if (mineGoalUpdateInterval != 0 && tickCount++ % mineGoalUpdateInterval == 0 && !Baritone.settings().legitMine.value) { // big brain
-            CalculationContext context = new CalculationContext(baritone, true);
-            Baritone.getExecutor().execute(() -> rescan(curr, context));
+            if (scanInFlight.compareAndSet(false, true)) {
+                CalculationContext context = new CalculationContext(baritone, true);
+                List<BlockPos> dropped = droppedItemsScan();
+                List<BlockPos> blacklistSnapshot = new ArrayList<>(blacklist);
+                Baritone.getExecutor().execute(() -> {
+                    try {
+                        rescan(curr, dropped, blacklistSnapshot, context);
+                    } finally {
+                        scanInFlight.set(false);
+                    }
+                });
+            }
         }
         if (Baritone.settings().legitMine.value) {
             if (!addNearby()) {
@@ -225,7 +237,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         return new PathingCommand(branchPointRunaway, PathingCommandType.REVALIDATE_GOAL_AND_PATH);
     }
 
-    private void rescan(List<BlockPos> already, CalculationContext context) {
+    private void rescan(List<BlockPos> already, List<BlockPos> droppedSnapshot, List<BlockPos> blacklistSnapshot, CalculationContext context) {
         BlockOptionalMetaLookup filter = filterFilter();
         if (filter == null) {
             return;
@@ -233,8 +245,8 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         if (Baritone.settings().legitMine.value) {
             return;
         }
-        List<BlockPos> dropped = droppedItemsScan();
-        List<BlockPos> locs = searchWorld(context, filter, Baritone.settings().mineMaxOreLocationsCount.value, already, blacklist, dropped);
+        List<BlockPos> dropped = new ArrayList<>(droppedSnapshot);
+        List<BlockPos> locs = searchWorld(context, filter, Baritone.settings().mineMaxOreLocationsCount.value, already, blacklistSnapshot, dropped);
         locs.addAll(dropped);
         if (locs.isEmpty() && !Baritone.settings().exploreForBlocks.value) {
             logDirect("No locations for " + filter + " known, cancelling");
@@ -523,7 +535,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         this.branchPointRunaway = null;
         this.anticipatedDrops = new HashMap<>();
         if (filter != null) {
-            rescan(new ArrayList<>(), new CalculationContext(baritone));
+            rescan(new ArrayList<>(), droppedItemsScan(), new ArrayList<>(blacklist), new CalculationContext(baritone));
         }
     }
 

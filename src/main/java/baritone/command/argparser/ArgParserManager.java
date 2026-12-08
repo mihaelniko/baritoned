@@ -36,7 +36,7 @@ public enum ArgParserManager implements IArgParserManager {
     @Override
     public <T> IArgParser.Stateless<T> getParserStateless(Class<T> type) {
         //noinspection unchecked
-        return this.registry.descendingStream()
+        return this.registry.stream()
                 .filter(IArgParser.Stateless.class::isInstance)
                 .map(IArgParser.Stateless.class::cast)
                 .filter(parser -> parser.getTarget().isAssignableFrom(type))
@@ -47,7 +47,7 @@ public enum ArgParserManager implements IArgParserManager {
     @Override
     public <T, S> IArgParser.Stated<T, S> getParserStated(Class<T> type, Class<S> stateKlass) {
         //noinspection unchecked
-        return this.registry.descendingStream()
+        return this.registry.stream()
                 .filter(IArgParser.Stated.class::isInstance)
                 .map(IArgParser.Stated.class::cast)
                 .filter(parser -> parser.getTarget().isAssignableFrom(type))

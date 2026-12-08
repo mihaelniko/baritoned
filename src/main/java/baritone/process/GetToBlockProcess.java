@@ -30,6 +30,8 @@ import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
 import baritone.utils.BaritoneProcessHelper;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.block.Block;
@@ -129,29 +131,63 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
 
     // blacklist the closest block and its adjacent blocks
     public synchronized boolean blacklistClosest() {
-        List<BlockPos> newBlacklist = new ArrayList<>();
-        knownLocations.stream().min(Comparator.comparingDouble(ctx.playerFeet()::distSqr)).ifPresent(newBlacklist::add);
-        outer:
-        while (true) {
-            for (BlockPos known : knownLocations) {
-                for (BlockPos blacklist : newBlacklist) {
-                    if (areAdjacent(known, blacklist)) { // directly adjacent
-                        newBlacklist.add(known);
-                        knownLocations.remove(known);
-                        continue outer;
-                    }
-                }
-            }
-            // i can't do break; (codacy gets mad), and i can't do if(true){break}; (codacy gets mad)
-            // so i will do this
-            switch (newBlacklist.size()) {
-                default:
-                    break outer;
-            }
-        }
+        List<BlockPos> newBlacklist = extractClosestVein(ctx.playerFeet(), knownLocations);
         logDebug("Blacklisting unreachable locations " + newBlacklist);
         blacklist.addAll(newBlacklist);
         return !newBlacklist.isEmpty();
+    }
+
+    static List<BlockPos> extractClosestVein(BlockPos origin, List<BlockPos> knownLocations) {
+        List<BlockPos> newBlacklist = new ArrayList<>();
+        if (knownLocations == null || knownLocations.isEmpty()) {
+            return newBlacklist;
+        }
+        BlockPos closest = null;
+        double closestDistSq = Double.POSITIVE_INFINITY;
+        Long2ObjectOpenHashMap<BlockPos> remaining = new Long2ObjectOpenHashMap<>(knownLocations.size());
+        for (BlockPos pos : knownLocations) {
+            remaining.put(pos.asLong(), pos);
+            double distSq = origin.distSqr(pos);
+            if (distSq < closestDistSq) {
+                closestDistSq = distSq;
+                closest = pos;
+            }
+        }
+        if (closest == null) {
+            return newBlacklist;
+        }
+        LongOpenHashSet removedKeys = new LongOpenHashSet();
+        ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+        long seedKey = closest.asLong();
+        remaining.remove(seedKey);
+        removedKeys.add(seedKey);
+        queue.add(closest);
+        newBlacklist.add(closest);
+
+        while (!queue.isEmpty()) {
+            BlockPos curr = queue.poll();
+            int x = curr.getX();
+            int y = curr.getY();
+            int z = curr.getZ();
+            long[] neighborKeys = {
+                    BlockPos.asLong(x + 1, y, z),
+                    BlockPos.asLong(x - 1, y, z),
+                    BlockPos.asLong(x, y + 1, z),
+                    BlockPos.asLong(x, y - 1, z),
+                    BlockPos.asLong(x, y, z + 1),
+                    BlockPos.asLong(x, y, z - 1)
+            };
+            for (long nKey : neighborKeys) {
+                BlockPos neighbor = remaining.remove(nKey);
+                if (neighbor != null) {
+                    removedKeys.add(nKey);
+                    queue.add(neighbor);
+                    newBlacklist.add(neighbor);
+                }
+            }
+        }
+        knownLocations.removeIf(pos -> removedKeys.contains(pos.asLong()));
+        return newBlacklist;
     }
 
     // this is to signal to MineProcess that we don't care about the allowBreak setting
@@ -166,14 +202,6 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
         public double breakCostMultiplierAt(int x, int y, int z, BlockState current) {
             return 1;
         }
-    }
-
-    // safer than direct double comparison from distanceSq
-    private boolean areAdjacent(BlockPos posA, BlockPos posB) {
-        int diffX = Math.abs(posA.getX() - posB.getX());
-        int diffY = Math.abs(posA.getY() - posB.getY());
-        int diffZ = Math.abs(posA.getZ() - posB.getZ());
-        return (diffX + diffY + diffZ) == 1;
     }
 
     @Override
@@ -232,7 +260,6 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
                 baritone.getLookBehavior().updateTarget(reachable.get(), true);
                 if (knownLocations.contains(ctx.getSelectedBlock().orElse(null))) {
                     baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true); // TODO find some way to right click even if we're in an ESC menu
-                    System.out.println(ctx.player().containerMenu);
                     if (!(ctx.player().containerMenu instanceof InventoryMenu)) {
                         return true;
                     }

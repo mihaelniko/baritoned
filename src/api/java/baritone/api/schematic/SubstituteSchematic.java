@@ -24,15 +24,15 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class SubstituteSchematic extends AbstractSchematic {
 
     private final ISchematic schematic;
     private final Map<Block, List<Block>> substitutions;
-    private final Map<BlockState, Map<Block, BlockState>> blockStateCache = new HashMap<>();
+    private final Map<BlockState, Map<Block, BlockState>> blockStateCache = new ConcurrentHashMap<>();
 
     public SubstituteSchematic(ISchematic schematic, Map<Block, List<Block>> substitutions) {
         super(schematic.widthX(), schematic.heightY(), schematic.lengthZ());
@@ -69,9 +69,16 @@ public class SubstituteSchematic extends AbstractSchematic {
         return substitutes.get(0).defaultBlockState();
     }
 
+    @Override
+    public void reset() {
+        schematic.reset();
+    }
+
     private BlockState withBlock(BlockState state, Block block) {
-        if (blockStateCache.containsKey(state) && blockStateCache.get(state).containsKey(block)) {
-            return blockStateCache.get(state).get(block);
+        Map<Block, BlockState> inner = blockStateCache.computeIfAbsent(state, s -> new ConcurrentHashMap<>());
+        BlockState cached = inner.get(block);
+        if (cached != null) {
+            return cached;
         }
         Collection<Property<?>> properties = state.getProperties();
         BlockState newState = block.defaultBlockState();
@@ -81,7 +88,7 @@ public class SubstituteSchematic extends AbstractSchematic {
             } catch (IllegalArgumentException e) { //property does not exist for target block
             }
         }
-        blockStateCache.computeIfAbsent(state, s -> new HashMap<Block, BlockState>()).put(block, newState);
+        inner.put(block, newState);
         return newState;
     }
 

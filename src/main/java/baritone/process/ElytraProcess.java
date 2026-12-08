@@ -687,6 +687,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         private final boolean useHeightmap;
         private final Queue<BetterBlockPos> queue;
         private final Set<BetterBlockPos> visited = new HashSet<>();
+        private final LongOpenHashSet visitedXZ = new LongOpenHashSet();
         private final LongOpenHashSet checkedPositions = new LongOpenHashSet();
         private boolean exhausted;
 
@@ -696,7 +697,20 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
 
             final BetterBlockPos target = isChunkLoaded(dest) ? dest : origin;
             this.queue = new PriorityQueue<>(Comparator.<BetterBlockPos>comparingInt(pos -> (pos.x - target.x) * (pos.x - target.x) + (pos.z - target.z) * (pos.z - target.z)).thenComparingInt(pos -> -pos.y));
-            this.queue.add(target);
+            addCandidate(target);
+            if (!useHeightmap && !ctx.world().getBlockState(target).isAir() && !target.equals(origin)) {
+                addCandidate(origin);
+            }
+        }
+
+        private void addCandidate(BetterBlockPos pos) {
+            if (this.useHeightmap) {
+                if (this.visitedXZ.add(net.minecraft.world.level.ChunkPos.pack(pos.x, pos.z))) {
+                    this.queue.add(pos);
+                }
+            } else if (this.visited.add(pos)) {
+                this.queue.add(pos);
+            }
         }
 
         private boolean isCompatible(BetterBlockPos start, boolean useHeightmap) {
@@ -705,9 +719,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         }
 
         private void updateStartPosition(BetterBlockPos start) {
-            if (this.visited.add(start)) {
-                this.queue.add(start);
-            }
+            addCandidate(start);
         }
 
         private BetterBlockPos advance() {
@@ -730,7 +742,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         }
 
         private BetterBlockPos advanceUnderground(BetterBlockPos pos) {
-            if (isInBounds(ctx.world(), pos) && ctx.world().getBlockState(pos).getBlock() == Blocks.AIR) {
+            if (isInBounds(ctx.world(), pos) && ctx.world().getBlockState(pos).isAir()) {
                 BetterBlockPos actualLandingSpot = checkLandingSpot(pos, this.checkedPositions);
                 if (actualLandingSpot != null) {
                     landingColumnHeight = SHORT_LANDING_COLUMN_HEIGHT;
@@ -738,12 +750,12 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
                         return actualLandingSpot.above(landingColumnHeight);
                     }
                 }
-                if (this.visited.add(pos.north())) this.queue.add(pos.north());
-                if (this.visited.add(pos.east())) this.queue.add(pos.east());
-                if (this.visited.add(pos.south())) this.queue.add(pos.south());
-                if (this.visited.add(pos.west())) this.queue.add(pos.west());
-                if (this.visited.add(pos.above())) this.queue.add(pos.above());
-                if (this.visited.add(pos.below())) this.queue.add(pos.below());
+                addCandidate(pos.north());
+                addCandidate(pos.east());
+                addCandidate(pos.south());
+                addCandidate(pos.west());
+                addCandidate(pos.above());
+                addCandidate(pos.below());
             }
             return null;
         }
@@ -751,7 +763,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         private BetterBlockPos advanceHeightmap(BetterBlockPos qPos) {
             int height = ctx.world().getHeight(Heightmap.Types.MOTION_BLOCKING, qPos.getX(), qPos.getZ());
             BetterBlockPos pos = new BetterBlockPos(qPos.getX(), height + 1, qPos.getZ());
-            if (isInBounds(ctx.world(), pos) && ctx.world().getBlockState(pos).getBlock() == Blocks.AIR) {
+            if (isInBounds(ctx.world(), pos) && ctx.world().getBlockState(pos).isAir()) {
                 BetterBlockPos actualLandingSpot = checkLandingSpot(pos, this.checkedPositions);
                 if (actualLandingSpot != null) {
                     landingColumnHeight = ctx.playerFeet().y - actualLandingSpot.y < LONG_LANDING_COLUMN_HEIGHT ? SHORT_LANDING_COLUMN_HEIGHT : LONG_LANDING_COLUMN_HEIGHT;
@@ -759,10 +771,10 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
                         return actualLandingSpot.above(landingColumnHeight);
                     }
                 }
-                if (this.visited.add(pos.north())) this.queue.add(pos.north());
-                if (this.visited.add(pos.east())) this.queue.add(pos.east());
-                if (this.visited.add(pos.south())) this.queue.add(pos.south());
-                if (this.visited.add(pos.west())) this.queue.add(pos.west());
+                addCandidate(pos.north());
+                addCandidate(pos.east());
+                addCandidate(pos.south());
+                addCandidate(pos.west());
             }
             return null;
         }

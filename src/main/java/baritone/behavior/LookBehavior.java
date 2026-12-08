@@ -115,9 +115,9 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                         ctx.player().setYRot(this.prevRotation.getYaw());
                         ctx.player().setXRot(this.prevRotation.getPitch());
                     } else if (ctx.player().isFallFlying() ? Baritone.settings().elytraSmoothLook.value : Baritone.settings().smoothLook.value) {
-                        ctx.player().setYRot((float) this.smoothYawBuffer.stream().mapToDouble(d -> d).average().orElse(this.prevRotation.getYaw()));
+                        ctx.player().setYRot(averageYawCircular(this.smoothYawBuffer, this.prevRotation.getYaw()));
                         if (ctx.player().isFallFlying()) {
-                            ctx.player().setXRot((float) this.smoothPitchBuffer.stream().mapToDouble(d -> d).average().orElse(this.prevRotation.getPitch()));
+                            ctx.player().setXRot(averagePitch(this.smoothPitchBuffer, this.prevRotation.getPitch()));
                         }
                     }
                     //ctx.player().xRotO = prevRotation.getPitch();
@@ -175,6 +175,56 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         }
     }
 
+    static float averageYawCircular(Deque<Float> buffer, float fallback) {
+        if (buffer.isEmpty()) {
+            return fallback;
+        }
+        double sumSin = 0.0;
+        double sumCos = 0.0;
+        for (float yaw : buffer) {
+            double rad = Math.toRadians(yaw);
+            sumSin += Math.sin(rad);
+            sumCos += Math.cos(rad);
+        }
+        if (sumSin * sumSin + sumCos * sumCos < 1e-12) {
+            return fallback;
+        }
+        return (float) Math.toDegrees(Math.atan2(sumSin, sumCos));
+    }
+
+    static float averagePitch(Deque<Float> buffer, float fallback) {
+        if (buffer.isEmpty()) {
+            return fallback;
+        }
+        double sum = 0.0;
+        for (float pitch : buffer) {
+            sum += pitch;
+        }
+        return (float) (sum / buffer.size());
+    }
+
+    static float shortestAngleDelta(float current, float target, boolean wrapYaw) {
+        final float raw = target - current;
+        return wrapYaw ? Rotation.normalizeYaw(raw) : raw;
+    }
+
+    static float calculateMouseMove(float current, float target, boolean wrapYaw, double sensitivity) {
+        final float delta = shortestAngleDelta(current, target, wrapYaw);
+        final double deltaPx = angleToMouse(delta, sensitivity);
+        return current + mouseToAngle(deltaPx, sensitivity);
+    }
+
+    private static double angleToMouse(float angleDelta, double sensitivity) {
+        final float minAngleChange = mouseToAngle(1, sensitivity);
+        return Math.round(angleDelta / minAngleChange);
+    }
+
+    private static float mouseToAngle(double mouseDelta, double sensitivity) {
+        // casting float literals to double gets us the precise values used by mc
+        final double f = sensitivity * (double) 0.6f + (double) 0.2f;
+        return (float) (mouseDelta * f * f * f * 8.0d) * 0.15f; // yes, one double and one float scaling factor
+    }
+
     private static final class AimProcessor extends AbstractAimProcessor {
 
         public AimProcessor(final IPlayerContext ctx) {
@@ -224,8 +274,8 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
             desiredPitch += this.randomPitchOffset;
 
             return new Rotation(
-                    this.calculateMouseMove(prev.getYaw(), desiredYaw),
-                    this.calculateMouseMove(prev.getPitch(), desiredPitch)
+                    this.calculateMouseMove(prev.getYaw(), desiredYaw, true),
+                    this.calculateMouseMove(prev.getPitch(), desiredPitch, false)
             ).clamp();
         }
 
@@ -289,21 +339,8 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
             return pitch;
         }
 
-        private float calculateMouseMove(float current, float target) {
-            final float delta = target - current;
-            final double deltaPx = angleToMouse(delta); // yes, even the mouse movements use double
-            return current + mouseToAngle(deltaPx);
-        }
-
-        private double angleToMouse(float angleDelta) {
-            final float minAngleChange = mouseToAngle(1);
-            return Math.round(angleDelta / minAngleChange);
-        }
-
-        private float mouseToAngle(double mouseDelta) {
-            // casting float literals to double gets us the precise values used by mc
-            final double f = ctx.minecraft().options.sensitivity().get() * (double) 0.6f + (double) 0.2f;
-            return (float) (mouseDelta * f * f * f * 8.0d) * 0.15f; // yes, one double and one float scaling factor
+        private float calculateMouseMove(float current, float target, boolean wrapYaw) {
+            return LookBehavior.calculateMouseMove(current, target, wrapYaw, ctx.minecraft().options.sensitivity().get());
         }
     }
 

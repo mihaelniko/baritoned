@@ -245,17 +245,57 @@ public class ArgConsumer implements IArgConsumer {
 
     @Override
     public <T, D extends IDatatypeFor<T>> T peekDatatypeFor(Class<D> datatype) {
-        return copy().peekDatatypeFor(datatype);
+        D instance = resolveDatatypeFor(datatype);
+        try {
+            return copy().getDatatypeFor(instance);
+        } catch (CommandException e) {
+            throw new IllegalArgumentException(e);
+        }
     }
 
     @Override
     public <T, D extends IDatatypeFor<T>> T peekDatatypeForOrDefault(Class<D> datatype, T def) {
-        return copy().peekDatatypeForOrDefault(datatype, def);
+        D instance;
+        try {
+            instance = resolveDatatypeFor(datatype);
+        } catch (RuntimeException e) {
+            return def;
+        }
+        return copy().getDatatypeForOrDefault(instance, def);
     }
 
     @Override
     public <T, D extends IDatatypeFor<T>> T peekDatatypeForOrNull(Class<D> datatype) {
         return peekDatatypeForOrDefault(datatype, null);
+    }
+
+    @Override
+    public <T, D extends IDatatypeFor<T>> T peekDatatypeFor(D datatype) throws CommandInvalidTypeException, CommandNotEnoughArgumentsException {
+        return copy().getDatatypeFor(datatype);
+    }
+
+    @Override
+    public <T, D extends IDatatypeFor<T>> T peekDatatypeForOrDefault(D datatype, T def) {
+        return copy().getDatatypeForOrDefault(datatype, def);
+    }
+
+    @Override
+    public <T, D extends IDatatypeFor<T>> T peekDatatypeForOrNull(D datatype) {
+        return peekDatatypeForOrDefault(datatype, null);
+    }
+
+    private static <T, D extends IDatatypeFor<T>> D resolveDatatypeFor(Class<D> datatype) {
+        if (datatype.isEnum()) {
+            D[] constants = datatype.getEnumConstants();
+            if (constants != null && constants.length > 0) {
+                return constants[0];
+            }
+        }
+        try {
+            return datatype.getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalArgumentException("Unable to resolve IDatatypeFor instance for " + datatype.getName(), e);
+        }
     }
 
     @Override
@@ -317,7 +357,7 @@ public class ArgConsumer implements IArgConsumer {
         try {
             return datatype.apply(this.context, original);
         } catch (Exception e) {
-            if (Baritone.settings().verboseCommandExceptions.value) {
+            if (this.manager != null && Baritone.settings().verboseCommandExceptions.value) {
                 e.printStackTrace();
             }
             throw new CommandInvalidTypeException(hasAny() ? peek() : consumed(), datatype.getClass().getSimpleName(), e);
@@ -349,7 +389,7 @@ public class ArgConsumer implements IArgConsumer {
         try {
             return datatype.get(this.context);
         } catch (Exception e) {
-            if (Baritone.settings().verboseCommandExceptions.value) {
+            if (this.manager != null && Baritone.settings().verboseCommandExceptions.value) {
                 e.printStackTrace();
             }
             throw new CommandInvalidTypeException(hasAny() ? peek() : consumed(), datatype.getClass().getSimpleName(), e);

@@ -55,12 +55,11 @@ public final class BackfillProcess extends BaritoneProcessHelper {
             return false;
         }
         for (BlockPos pos : new ArrayList<>(blocksToReplace.keySet())) {
-            if (ctx.world().getChunk(pos) instanceof EmptyLevelChunk || ctx.world().getBlockState(pos).getBlock() != Blocks.AIR) {
+            if (ctx.world().getChunk(pos) instanceof EmptyLevelChunk || !ctx.world().getBlockState(pos).isAir()) {
                 blocksToReplace.remove(pos);
             }
         }
         amIBreakingABlockHMMMMMMM();
-        baritone.getInputOverrideHandler().clearAllKeys();
 
         return !toFillIn().isEmpty();
     }
@@ -101,7 +100,7 @@ public final class BackfillProcess extends BaritoneProcessHelper {
         return blocksToReplace
                 .keySet()
                 .stream()
-                .filter(pos -> ctx.world().getBlockState(pos).getBlock() == Blocks.AIR)
+                .filter(pos -> ctx.world().getBlockState(pos).isAir())
                 .filter(pos -> baritone.getBuilderProcess().placementPlausible(pos, Blocks.DIRT.defaultBlockState()))
                 .filter(pos -> !partOfCurrentMovement(pos))
                 .sorted(Comparator.<BlockPos>comparingDouble(ctx.playerFeet()::distSqr).reversed())
@@ -113,7 +112,11 @@ public final class BackfillProcess extends BaritoneProcessHelper {
         if (exec == null || exec.finished() || exec.failed()) {
             return false;
         }
-        Movement movement = (Movement) exec.getPath().movements().get(exec.getPosition());
+        int position = exec.getPosition();
+        if (position < 0 || position >= exec.getPath().movements().size()) {
+            return false;
+        }
+        Movement movement = (Movement) exec.getPath().movements().get(position);
         return Arrays.asList(movement.toBreakAll()).contains(pos);
     }
 
@@ -122,6 +125,7 @@ public final class BackfillProcess extends BaritoneProcessHelper {
         if (blocksToReplace != null && !blocksToReplace.isEmpty()) {
             blocksToReplace.clear();
         }
+        baritone.getInputOverrideHandler().clearAllKeys();
     }
 
     @Override

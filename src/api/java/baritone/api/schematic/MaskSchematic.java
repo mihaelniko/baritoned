@@ -43,6 +43,11 @@ public abstract class MaskSchematic extends AbstractSchematic {
         return schematic.desiredState(x, y, z, current, approxPlaceable);
     }
 
+    @Override
+    public void reset() {
+        schematic.reset();
+    }
+
     public static MaskSchematic create(ISchematic schematic, Mask function) {
         return new MaskSchematic(schematic) {
 

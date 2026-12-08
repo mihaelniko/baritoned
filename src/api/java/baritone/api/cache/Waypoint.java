@@ -20,6 +20,7 @@ package baritone.api.cache;
 import baritone.api.utils.BetterBlockPos;
 
 import java.util.Date;
+import java.util.Objects;
 
 /**
  * Basic implementation of {@link IWaypoint}
@@ -55,7 +56,7 @@ public class Waypoint implements IWaypoint {
 
     @Override
     public int hashCode() {
-        return name.hashCode() ^ tag.hashCode() ^ location.hashCode() ^ Long.hashCode(creationTimestamp);
+        return Objects.hash(name, tag, location);
     }
 
     @Override

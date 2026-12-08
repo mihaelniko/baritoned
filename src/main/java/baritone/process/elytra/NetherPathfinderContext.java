@@ -43,7 +43,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -76,14 +75,24 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
     private final BlockStateOctreeInterface boi;
 
     public NetherPathfinderContext(long seed, Path cache, Level world) {
-        this.dimension = world.dimension();
-        this.minY = world.dimensionType().minY();
+        this(
+                seed,
+                cache,
+                world.dimension(),
+                world.dimensionType().minY(),
+                Math.min(world.dimensionType().height(), 384),
+                Baritone.settings().elytraAllowAboveRoof.value
+        );
+    }
+
+    NetherPathfinderContext(long seed, Path cache, ResourceKey<Level> dimension, int minY, int height, boolean allowAboveRoof) {
+        this.dimension = dimension;
+        this.minY = minY;
         final NetherPathfinder.Dimension dim;
         if (this.dimension == Level.NETHER) dim = NetherPathfinder.Dimension.NETHER;
         else if (this.dimension == Level.END) dim = NetherPathfinder.Dimension.END;
         else dim = NetherPathfinder.Dimension.OVERWORLD;
-        int height = Math.min(world.dimensionType().height(), 384);
-        if (!Baritone.settings().elytraAllowAboveRoof.value && dim == NetherPathfinder.Dimension.NETHER) height = Math.min(height, 128);
+        if (!allowAboveRoof && dim == NetherPathfinder.Dimension.NETHER) height = Math.min(height, 128);
         this.maxHeight = height;
         this.context = new NetherPathfinder(seed, cache != null ? cache.toString() : null, dim, height);
         this.seed = seed;
@@ -113,12 +122,13 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
             //       and prune the oldest chunks per chunkPackerQueueMaxSize
             final LevelChunk chunk = ref.get();
             if (chunk != null) {
+                final Chunk packed = new Chunk();
+                writeChunkData(chunk, packed);
                 writeLock.lock();
                 try {
                     // we might replace this chunk
                     this.boi.chunk = null;
-                    final Chunk packed = this.context.allocateAndInsertChunk(chunk.getPos().x(), chunk.getPos().z());
-                    writeChunkData(chunk, packed);
+                    this.context.putChunk(chunk.getPos().x(), chunk.getPos().z(), packed);
                 } finally {
                     writeLock.unlock();
                 }
@@ -147,18 +157,20 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
     }
 
     public CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst) {
+        boolean generate = Baritone.settings().elytraPredictTerrain.value && this.dimension == Level.NETHER;
+        return pathFindAsync(src, dst, generate, Baritone.settings().elytraAllowTightSpaces.value);
+    }
+
+    CompletableFuture<UnpackedSegment> pathFindAsync(final BlockPos src, final BlockPos dst, final boolean generate, final boolean allowTightSpaces) {
         final BlockPos adjustedSrc = src.below(minY);
         final BlockPos adjustedDst = dst.below(minY);
-        boolean generate = Baritone.settings().elytraPredictTerrain.value && this.dimension == Level.NETHER;
-        Lock l = generate ? writeLock : readLock;
-        ExecutorService exec = generate ? writeExecutor : readExecutor;
         return CompletableFuture.supplyAsync(() -> {
-            l.lock();
+            readLock.lock();
             try {
                 final PathSegment segment = this.context.pathFind(
                         adjustedSrc.getX(), adjustedSrc.getY(), adjustedSrc.getZ(),
                         adjustedDst.getX(), adjustedDst.getY(), adjustedDst.getZ(),
-                        !Baritone.settings().elytraAllowTightSpaces.value, // atleastX4
+                        !allowTightSpaces, // atleastX4
                         false, // refine
                         10000, // timeoutMs
                         !generate, // useAirIfChunkNotLoaded
@@ -171,9 +183,9 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
 
                 return new UnpackedSegment(UnpackedSegment.from(segment).collect().stream().map(pos -> pos.above(minY)), segment.finished);
             } finally {
-                l.unlock();
+                readLock.unlock();
             }
-        }, exec);
+        }, readExecutor);
     }
 
     /**
@@ -325,7 +337,9 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
                 }
                 final PalettedContainer<BlockState> bsc = extendedblockstorage.getStates();
                 IPalettedContainer<BlockState> iPalettedContainer = (IPalettedContainer<BlockState>) bsc;
-                var palette = iPalettedContainer.getPalette();
+                IPalettedContainer.IData<BlockState> data = iPalettedContainer.getData();
+                if (data == null) continue;
+                var palette = data.getPalette();
                 // Mushrooms spawn on the roof and writing them as solid will cause pages to be unnecessarily allocated.
                 // idFor can't be used because it may update the palette
                 int airId = -1;
@@ -344,7 +358,7 @@ public final class NetherPathfinderContext implements IElytraPathFinder {
                     continue;
                 }
                 // pasted from FasterWorldScanner
-                final BitStorage array = iPalettedContainer.getStorage();
+                final BitStorage array = data.getStorage();
                 if (array == null) continue;
                 final long[] longArray = array.getRaw();
                 final int arraySize = array.getSize();

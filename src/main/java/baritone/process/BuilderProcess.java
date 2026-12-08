@@ -177,8 +177,8 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             return false;
         }
         IStaticSchematic parsed;
-        try {
-            parsed = format.get().parse(new FileInputStream(schematic));
+        try (FileInputStream in = new FileInputStream(schematic)) {
+            parsed = format.get().parse(in);
         } catch (Exception e) {
             e.printStackTrace();
             return false;
@@ -475,7 +475,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             schematic = new ISchematic() {
                 @Override
                 public BlockState desiredState(int x, int y, int z, BlockState current, List<BlockState> approxPlaceable) {
-                    return realSchematic.desiredState(x, y, z, current, BuilderProcess.this.approxPlaceable);
+                    return realSchematic.desiredState(x, y, z, current, approxPlaceable);
                 }
 
                 @Override
@@ -1093,6 +1093,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
     public class BuilderCalculationContext extends CalculationContext {
 
         private final List<BlockState> placeable;
+        private final List<BlockState> approxPlaceable;
         private final ISchematic schematic;
         private final int originX;
         private final int originY;
@@ -1101,6 +1102,9 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         public BuilderCalculationContext() {
             super(BuilderProcess.this.baritone, true); // wew lad
             this.placeable = approxPlaceable(9);
+            this.approxPlaceable = BuilderProcess.this.approxPlaceable != null
+                    ? List.copyOf(BuilderProcess.this.approxPlaceable)
+                    : List.of();
             this.schematic = BuilderProcess.this.schematic;
             this.originX = origin.getX();
             this.originY = origin.getY();
@@ -1112,7 +1116,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
 
         private BlockState getSchematic(int x, int y, int z, BlockState current) {
             if (schematic.inSchematic(x - originX, y - originY, z - originZ, current)) {
-                return schematic.desiredState(x - originX, y - originY, z - originZ, current, BuilderProcess.this.approxPlaceable);
+                return schematic.desiredState(x - originX, y - originY, z - originZ, current, this.approxPlaceable);
             } else {
                 return null;
             }

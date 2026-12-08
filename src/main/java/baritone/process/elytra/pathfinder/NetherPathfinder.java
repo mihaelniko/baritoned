@@ -138,6 +138,11 @@ public final class NetherPathfinder implements AutoCloseable {
         return chunk;
     }
 
+    /** Inserts a pre-populated chunk from the game at (cx, cz), replacing any chunk there. */
+    public void putChunk(int cx, int cz, Chunk chunk) {
+        this.chunks.put(key(cx, cz), new Entry(true, chunk, cx, cz));
+    }
+
     /** The chunk at (x, z), or the shared all-solid or all-air chunk if there is none. Do not write to the shared ones. */
     public Chunk getChunkOrDefault(int x, int z, boolean solid) {
         final Entry e = this.chunks.get(key(x, z));
@@ -284,9 +289,9 @@ public final class NetherPathfinder implements AutoCloseable {
         if (!this.checkedRegions.add(key(regionX, regionZ))) {
             return 0;
         }
-        final long t1 = System.currentTimeMillis();
+        final long t1 = System.nanoTime();
         final boolean read = BaritoneRegion.load(this.baritoneCache, regionX, regionZ,
                 (x, z, chunk) -> this.chunks.putIfAbsent(key(x, z), new Entry(true, chunk, x, z)));
-        return read ? System.currentTimeMillis() - t1 : 0;
+        return read ? Math.max(1L, (System.nanoTime() - t1) / 1_000_000L) : 0;
     }
 }

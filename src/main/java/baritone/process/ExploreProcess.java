@@ -48,6 +48,8 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
 
     private int distanceCompleted;
 
+    private String cachedDisplayName = "Exploring";
+
     public ExploreProcess(Baritone baritone) {
         super(baritone);
     }
@@ -61,6 +63,7 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
     public void explore(int centerX, int centerZ) {
         explorationOrigin = new BlockPos(centerX, 0, centerZ);
         distanceCompleted = 0;
+        cachedDisplayName = "Exploring around " + explorationOrigin;
     }
 
     @Override
@@ -100,9 +103,12 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
         Goal[] closestUncached = closestUncachedChunks(explorationOrigin, filter);
         if (closestUncached == null) {
             logDebug("awaiting region load from disk");
+            cachedDisplayName = "Exploring around " + explorationOrigin + ", distance completed " + distanceCompleted + ", awaiting region load";
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
-        return new PathingCommand(new GoalComposite(closestUncached), PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
+        GoalComposite target = new GoalComposite(closestUncached);
+        cachedDisplayName = "Exploring around " + explorationOrigin + ", distance completed " + distanceCompleted + ", currently going to " + target;
+        return new PathingCommand(target, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
     }
 
     private Goal[] closestUncachedChunks(BlockPos center, IChunkFilter filter) {
@@ -293,10 +299,11 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
     @Override
     public void onLostControl() {
         explorationOrigin = null;
+        cachedDisplayName = "Exploring";
     }
 
     @Override
     public String displayName0() {
-        return "Exploring around " + explorationOrigin + ", distance completed " + distanceCompleted + ", currently going to " + new GoalComposite(closestUncachedChunks(explorationOrigin, calcFilter()));
+        return cachedDisplayName;
     }
 }

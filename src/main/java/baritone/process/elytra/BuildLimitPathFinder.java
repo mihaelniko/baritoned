@@ -35,6 +35,9 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
     final int flightLevel;
     final IPlayerContext playerCtx;
     final NetherPathfinderContext netherCtx;
+    private final int worldMinY;
+    private final int worldMaxY;
+    private final int netherMaxHeight;
 
     public BuildLimitPathFinder(IPlayerContext ctx, NetherPathfinderContext netherCtx) {
         if (ctx == null) {
@@ -46,12 +49,24 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
             throw new IllegalArgumentException("NetherPathfinderContext cannot be null");
         }
 
-        this.flightLevel = ctx.world().getMaxY() + 16;
+        this.worldMinY = ctx.world().getMinY();
+        this.worldMaxY = ctx.world().getMaxY();
+        this.flightLevel = this.worldMaxY + 16;
         this.netherCtx = netherCtx;
+        this.netherMaxHeight = netherCtx.getMaxHeight() + this.worldMinY - 1;
 
-        if(netherCtx.getMaxHeight() + ctx.world().getMinY() < ctx.world().getMaxY()) {
+        if (netherCtx.getMaxHeight() + this.worldMinY < this.worldMaxY) {
             throw new IllegalStateException("Nether pathfinder max height is below world build limit, cannot proceed");
         }
+    }
+
+    BuildLimitPathFinder(int worldMinY, int worldMaxY, int netherHeight) {
+        this.playerCtx = null;
+        this.netherCtx = null;
+        this.worldMinY = worldMinY;
+        this.worldMaxY = worldMaxY;
+        this.flightLevel = worldMaxY + 16;
+        this.netherMaxHeight = netherHeight + worldMinY - 1;
     }
 
     /**
@@ -108,11 +123,18 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
         final double deltaZ = destination.getZ() - start.getZ();
         final double distance = Math.sqrt(deltaX * deltaX + deltaZ * deltaZ);
 
-        final double scale = 8 / distance;
-        final double stepX = deltaX * scale;
-        final double stepZ = deltaZ * scale;
+        final double stepX;
+        final double stepZ;
+        if (distance < 1e-6) {
+            stepX = 0;
+            stepZ = 0;
+        } else {
+            final double scale = 8 / distance;
+            stepX = deltaX * scale;
+            stepZ = deltaZ * scale;
+        }
 
-        final int netherMaxHeight = netherCtx.getMaxHeight() + playerCtx.world().getMinY() - 1;
+        final int netherMaxHeight = this.netherMaxHeight;
 
         final ChunkPos startChunk = new ChunkPos(start.x >> 4, start.z >> 4);
 
@@ -174,8 +196,12 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
     }
 
 
+    static BetterBlockPos resolveFailedTransitionDownDest(BlockPos dst, double distanceXZSq, int worldMaxY) {
+        return distanceXZSq > 32 * 32 ? new BetterBlockPos(dst) : new BetterBlockPos(dst.getX(), worldMaxY, dst.getZ());
+    }
+
     public CompletableFuture<UnpackedSegment> pathFindAsync(BlockPos src, BlockPos dst) {
-        final int netherMaxHeight = netherCtx.getMaxHeight() + playerCtx.world().getMinY() - 1;
+        final int netherMaxHeight = this.netherMaxHeight;
         final int maxDirectPathSize = 500;
 
         // There can be some navigation issues around failed transitions if the threshold distance isn't large enough
@@ -234,7 +260,7 @@ public class BuildLimitPathFinder implements IElytraPathFinder {
                 boolean success = transition.second();
 
                 if(!success) {
-                    BetterBlockPos newDest = distanceXZ > 32 ? new BetterBlockPos(dst) : new BetterBlockPos(dst.getX(), playerCtx.world().getMaxY(), dst.getZ());
+                    BetterBlockPos newDest = resolveFailedTransitionDownDest(dst, distanceXZ, this.worldMaxY);
                     var directPath = generateDirectPath(new BetterBlockPos(src), newDest, 0, 2);
                     return CompletableFuture.completedFuture(new UnpackedSegment(directPath.first().stream(), directPath.second()));
                 }

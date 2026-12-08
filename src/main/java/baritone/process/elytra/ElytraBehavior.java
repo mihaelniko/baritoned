@@ -336,10 +336,7 @@ public final class ElytraBehavior implements Helper {
                 return;
             }
             final BetterBlockPos rangeStart = path.get(rangeStartIncl);
-            if (!ElytraBehavior.this.passable(rangeStart.x, rangeStart.y, rangeStart.z, false)) {
-                // we're in a wall
-                return; // previous iterations of this function SHOULD have fixed this by now :rage_cat:
-            }
+            final boolean rangeStartBlocked = !ElytraBehavior.this.passable(rangeStart.x, rangeStart.y, rangeStart.z, false);
 
             if (ElytraBehavior.this.process.state != ElytraProcess.State.LANDING && this.ticksNearUnchanged > 100) {
                 this.pathRecalcSegment(OptionalInt.of(rangeEndExcl - 1))
@@ -347,6 +344,30 @@ public final class ElytraBehavior implements Helper {
                             logVerbose("Recalculating segment, no progress in last 100 ticks");
                         });
                 this.ticksNearUnchanged = 0;
+                return;
+            }
+
+            if (rangeStartBlocked) {
+                OptionalInt rejoinMainPathAt;
+                var dest = destinationFixed();
+                if (this.path.get(rangeEndExcl - 1).distanceSq(dest) < ctx.playerFeet().distanceSq(dest)) {
+                    rejoinMainPathAt = OptionalInt.of(rangeEndExcl - 1);
+                } else {
+                    rejoinMainPathAt = OptionalInt.empty();
+                }
+
+                final double distance = ctx.playerFeet().distanceTo(this.path.get(rejoinMainPathAt.orElse(path.size() - 1)));
+                final long start = System.nanoTime();
+                this.pathRecalcSegment(rejoinMainPathAt)
+                        .thenRun(() -> {
+                            logVerbose(String.format("Recalculated segment around path blockage near %s %s %s (next %.1f blocks in %.4f seconds)",
+                                    SettingsUtil.maybeCensor(rangeStart.x),
+                                    SettingsUtil.maybeCensor(rangeStart.y),
+                                    SettingsUtil.maybeCensor(rangeStart.z),
+                                    distance,
+                                    (System.nanoTime() - start) / 1e9d
+                            ));
+                        });
                 return;
             }
 
@@ -917,7 +938,7 @@ public final class ElytraBehavior implements Helper {
         }
     }
 
-    private static final class PitchResult {
+    static final class PitchResult {
 
         public final float pitch;
         public final double dot;
@@ -1117,10 +1138,11 @@ public final class ElytraBehavior implements Helper {
 
         // If we used a firework would we be able to get out of the current situation??? perhaps
         if (desperate) {
+            final int boostTicks = 6;
             final List<IntTriple> testsBoost = new ArrayList<>();
-            testsBoost.add(new IntTriple(ticks, 10, 3));
-            testsBoost.add(new IntTriple(ticks, 10, 2));
-            testsBoost.add(new IntTriple(ticks, 10, 1));
+            testsBoost.add(new IntTriple(boostTicks, 10, 2));
+            testsBoost.add(new IntTriple(boostTicks, 10, 1));
+            testsBoost.add(new IntTriple(boostTicks, 10, 0));
 
             final Optional<PitchResult> resultBoost = testsBoost.stream()
                     .map(i -> solve.apply(i.first, i.second, i.third))
@@ -1134,6 +1156,17 @@ public final class ElytraBehavior implements Helper {
         return null;
     }
 
+    static PitchResult selectBestVisiblePitch(final List<PitchResult> candidates,
+                                              final java.util.function.Predicate<PitchResult> visibilityCheck) {
+        candidates.sort((a, b) -> Double.compare(b.dot, a.dot));
+        for (final PitchResult result : candidates) {
+            if (visibilityCheck.test(result)) {
+                return result;
+            }
+        }
+        return null;
+    }
+
     private PitchResult solvePitch(final SolverContext context, final Vec3 goal, final int relaxation,
                                    final FloatIterator pitches, final int ticks, final int ticksBoosted,
                                    final int ticksBoostDelay) {
@@ -1144,7 +1177,7 @@ public final class ElytraBehavior implements Helper {
         final Vec3 goalDelta = goal.subtract(context.start);
         final Vec3 goalDirection = goalDelta.normalize();
 
-        final Deque<PitchResult> bestResults = new ArrayDeque<>();
+        final List<PitchResult> candidates = new ArrayList<>();
 
         while (pitches.hasNext()) {
             final float pitch = pitches.nextFloat();
@@ -1164,33 +1197,28 @@ public final class ElytraBehavior implements Helper {
             if (landingMode) {
                 goodness = -goalDelta.subtract(last).length();
             }
-            final PitchResult bestSoFar = bestResults.peek();
-            if (bestSoFar == null || goodness > bestSoFar.dot) {
-                bestResults.push(new PitchResult(pitch, goodness, displacement));
-            }
+            candidates.add(new PitchResult(pitch, goodness, displacement));
         }
 
-        outer:
-        for (final PitchResult result : bestResults) {
+        final PitchResult selected = selectBestVisiblePitch(candidates, result -> {
             if (relaxation < 2) {
                 // Ensure that the goal is visible along the entire simulated path
                 // Reverse order iteration since the last position is most likely to fail
                 for (int i = result.steps.size() - 1; i >= 1; i--) {
                     if (!clearView(context.start.add(result.steps.get(i)), goal, context.ignoreLava)) {
-                        continue outer;
+                        return false;
                     }
                 }
+                return true;
             } else {
                 // Ensure that the goal is visible from the final position
-                if (!clearView(context.start.add(result.steps.get(result.steps.size() - 1)), goal, context.ignoreLava)) {
-                    continue;
-                }
+                return clearView(context.start.add(result.steps.get(result.steps.size() - 1)), goal, context.ignoreLava);
             }
-
-            this.simulationLine = result.steps;
-            return result;
+        });
+        if (selected != null) {
+            this.simulationLine = selected.steps;
         }
-        return null;
+        return selected;
     }
 
     private List<Vec3> simulate(final SolverContext context, final Vec3 goalDelta, final float pitch, final int ticks,
