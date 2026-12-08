@@ -24,14 +24,19 @@ import baritone.utils.accessor.IBlockStateFlags;
 import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BubbleColumnBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.FrostedIceBlock;
 import net.minecraft.world.level.block.InfestedBlock;
 import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.StainedGlassBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.material.WaterFluid;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -42,13 +47,15 @@ public class PrecomputedData {
     private final int[] data = new int[Block.BLOCK_STATE_REGISTRY.size()];
 
     /**
-     * bit layout (low to high, 21 bits used, bits 21..31 reserved):
+     * bit layout (low to high, 31 bits used, bit 31 reserved):
      * <p>
      * 0 completed, 1 fullyPassable maybe, 2 fullyPassable, 3 canWalkThrough maybe, 4 canWalkThrough,
      * 5 canWalkOn maybe, 6 canWalkOn, 7 canPlaceAgainst, 8 never break this (position-independent half of avoidBreaking),
      * 9 isWater, 10 isLava, 11 isLiquid, 12 avoidWalkingInto, 13 isClimbable, 14 isFalling,
      * 15 isBottomSlab, 16 isWaterloggedSolidTop, 17 isReplaceable, 18 isReplaceableMaybe (SnowLayerBlock),
-     * 19 isFrostWalkerTarget, 20 isDoor
+     * 19 isFrostWalkerTarget, 20 isDoor, 21 isTrapdoor, 22 isHandOpenableTrapdoor, 23 isTrapdoorOpen,
+     * 24 isTrapdoorTop, 25 isScaffolding, 26 isBubbleColumnUp, 27 isBubbleColumnDown, 28 isFenceGate,
+     * 29 isWaterSource, 30 isSubmersibleWater
      */
     public static final int COMPLETED_MASK = 1;
     public static final int FULLY_PASSABLE_MAYBE_MASK = 1 << 1;
@@ -71,6 +78,16 @@ public class PrecomputedData {
     public static final int IS_REPLACEABLE_MAYBE_MASK = 1 << 18;
     public static final int IS_FROST_WALKER_TARGET_MASK = 1 << 19;
     public static final int IS_DOOR_MASK = 1 << 20;
+    public static final int IS_TRAPDOOR_MASK = 1 << 21;
+    public static final int IS_HAND_OPENABLE_TRAPDOOR_MASK = 1 << 22;
+    public static final int IS_TRAPDOOR_OPEN_MASK = 1 << 23;
+    public static final int IS_TRAPDOOR_TOP_MASK = 1 << 24;
+    public static final int IS_SCAFFOLDING_MASK = 1 << 25;
+    public static final int IS_BUBBLE_COLUMN_UP_MASK = 1 << 26;
+    public static final int IS_BUBBLE_COLUMN_DOWN_MASK = 1 << 27;
+    public static final int IS_FENCE_GATE_MASK = 1 << 28;
+    public static final int IS_WATER_SOURCE_MASK = 1 << 29;
+    public static final int IS_SUBMERSIBLE_WATER_MASK = 1 << 30;
 
     private static final AtomicInteger GENERATION = new AtomicInteger();
     // is the mixin there? ask once. a failing instanceof on an interface that nobody implements
@@ -94,6 +111,9 @@ public class PrecomputedData {
     private final boolean allowVines;
     private final boolean assumeWalkOnLava;
     private final boolean allowWalkOnBottomSlab;
+    private final boolean allowTrapdoors;
+    private final boolean allowScaffolding;
+    private final boolean allowBubbleColumns;
     private final List<Block> blocksToAvoid;
     private final List<Block> blocksToDisallowBreaking;
 
@@ -104,6 +124,9 @@ public class PrecomputedData {
         this.allowVines = Baritone.settings().allowVines.value;
         this.assumeWalkOnLava = Baritone.settings().assumeWalkOnLava.value;
         this.allowWalkOnBottomSlab = Baritone.settings().allowWalkOnBottomSlab.value;
+        this.allowTrapdoors = Baritone.settings().allowTrapdoors.value;
+        this.allowScaffolding = Baritone.settings().allowScaffolding.value;
+        this.allowBubbleColumns = Baritone.settings().allowBubbleColumns.value;
         this.blocksToAvoid = new ArrayList<>(Baritone.settings().blocksToAvoid.value);
         this.blocksToDisallowBreaking = new ArrayList<>(Baritone.settings().blocksToDisallowBreaking.value);
     }
@@ -124,6 +147,9 @@ public class PrecomputedData {
                 && allowVines == Baritone.settings().allowVines.value
                 && assumeWalkOnLava == Baritone.settings().assumeWalkOnLava.value
                 && allowWalkOnBottomSlab == Baritone.settings().allowWalkOnBottomSlab.value
+                && allowTrapdoors == Baritone.settings().allowTrapdoors.value
+                && allowScaffolding == Baritone.settings().allowScaffolding.value
+                && allowBubbleColumns == Baritone.settings().allowBubbleColumns.value
                 && blocksToAvoid.equals(Baritone.settings().blocksToAvoid.value)
                 && blocksToDisallowBreaking.equals(Baritone.settings().blocksToDisallowBreaking.value);
     }
@@ -166,6 +192,13 @@ public class PrecomputedData {
             blockData |= IS_LIQUID_MASK;
             if (MovementHelper.isWater(state)) {
                 blockData |= IS_WATER_MASK;
+                if (state.getFluidState().getType() instanceof WaterFluid && state.getFluidState().isSource()) {
+                    blockData |= IS_WATER_SOURCE_MASK;
+                    if (block instanceof LiquidBlock || block == Blocks.KELP || block == Blocks.KELP_PLANT
+                            || block == Blocks.SEAGRASS || block == Blocks.TALL_SEAGRASS) {
+                        blockData |= IS_SUBMERSIBLE_WATER_MASK;
+                    }
+                }
             } else if (MovementHelper.isLava(state)) {
                 blockData |= IS_LAVA_MASK;
             }
@@ -205,6 +238,32 @@ public class PrecomputedData {
         if (block instanceof DoorBlock) {
             blockData |= IS_DOOR_MASK;
         }
+        if (block instanceof TrapDoorBlock) {
+            blockData |= IS_TRAPDOOR_MASK;
+            if (MovementHelper.isHandOpenableTrapdoor(block)) {
+                blockData |= IS_HAND_OPENABLE_TRAPDOOR_MASK;
+            }
+            if (state.getValue(TrapDoorBlock.OPEN)) {
+                blockData |= IS_TRAPDOOR_OPEN_MASK;
+            }
+            if (state.getValue(TrapDoorBlock.HALF) == Half.TOP) {
+                blockData |= IS_TRAPDOOR_TOP_MASK;
+            }
+        }
+        if (block == Blocks.SCAFFOLDING) {
+            blockData |= IS_SCAFFOLDING_MASK;
+        }
+        if (block == Blocks.BUBBLE_COLUMN) {
+            if (state.getValue(BubbleColumnBlock.DRAG_DOWN)) {
+                blockData |= IS_BUBBLE_COLUMN_DOWN_MASK;
+            } else {
+                blockData |= IS_BUBBLE_COLUMN_UP_MASK;
+                blockData |= IS_SUBMERSIBLE_WATER_MASK;
+            }
+        }
+        if (block instanceof FenceGateBlock) {
+            blockData |= IS_FENCE_GATE_MASK;
+        }
 
         blockData |= COMPLETED_MASK;
 
@@ -243,8 +302,12 @@ public class PrecomputedData {
     }
 
     public boolean canWalkOn(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData) {
+        return canWalkOn(bsi, x, y, z, state, blockData, Baritone.settings().assumeWalkOnWater.value);
+    }
+
+    public boolean canWalkOn(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData, boolean assumeWalkOnWater) {
         if ((blockData & CAN_WALK_ON_MAYBE_MASK) != 0) {
-            return MovementHelper.canWalkOnPosition(bsi, x, y, z, state);
+            return MovementHelper.canWalkOnPosition(bsi, x, y, z, state, assumeWalkOnWater);
         } else {
             return (blockData & CAN_WALK_ON_MASK) != 0;
         }
@@ -255,8 +318,12 @@ public class PrecomputedData {
     }
 
     public boolean canWalkThrough(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData) {
+        return canWalkThrough(bsi, x, y, z, state, blockData, Baritone.settings().assumeWalkOnWater.value);
+    }
+
+    public boolean canWalkThrough(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData, boolean assumeWalkOnWater) {
         if ((blockData & CAN_WALK_THROUGH_MAYBE_MASK) != 0) {
-            return MovementHelper.canWalkThroughPosition(bsi, x, y, z, state);
+            return MovementHelper.canWalkThroughPosition(bsi, x, y, z, state, assumeWalkOnWater);
         } else {
             return (blockData & CAN_WALK_THROUGH_MASK) != 0;
         }

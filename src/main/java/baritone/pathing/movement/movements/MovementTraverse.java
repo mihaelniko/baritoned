@@ -80,8 +80,11 @@ public class MovementTraverse extends Movement {
         Block srcDownBlock = srcDown.getBlock();
         boolean standingOnABlock = MovementHelper.mustBeSolidToWalkOn(context, x, y - 1, z, srcDown);
         boolean frostWalker = standingOnABlock && !context.assumeWalkOnWater && MovementHelper.canUseFrostWalker(context, destOn);
-        if (frostWalker || MovementHelper.canWalkOn(context, destX, y - 1, destZ, destOn)) { //this is a walk, not a bridge
-            double WC = WALK_ONE_BLOCK_COST;
+        boolean bubbleWalk = context.allowBubbleColumns
+                && MovementHelper.isUpwardBubbleColumn(destOn)
+                && MovementHelper.isUpwardBubbleColumn(pb1);
+        if (frostWalker || bubbleWalk || MovementHelper.canWalkOn(context, destX, y - 1, destZ, destOn)) { //this is a walk, not a bridge
+            double WC = context.walkOneBlockCost;
             boolean water = false;
             boolean sneaking = false;
             if (MovementHelper.isWater(pb0) || MovementHelper.isWater(pb1)) {
@@ -89,19 +92,19 @@ public class MovementTraverse extends Movement {
                 water = true;
             } else {
                 if (destOn.getBlock() == Blocks.SOUL_SAND) {
-                    WC += (WALK_ONE_OVER_SOUL_SAND_COST - WALK_ONE_BLOCK_COST) / 2;
+                    WC += (context.soulSandWalkCost - context.walkOneBlockCost) / 2;
                 } else if (frostWalker) {
                     // with frostwalker we can walk on water without the penalty, if we are sure we won't be using jesus
                 } else if (destOn.getBlock() == Blocks.WATER) {
                     WC += context.walkOnWaterOnePenalty;
                 }
                 if (srcDownBlock == Blocks.SOUL_SAND) {
-                    WC += (WALK_ONE_OVER_SOUL_SAND_COST - WALK_ONE_BLOCK_COST) / 2;
+                    WC += (context.soulSandWalkCost - context.walkOneBlockCost) / 2;
                 } else if (context.allowWalkOnMagmaBlocks && srcDownBlock.equals(Blocks.MAGMA_BLOCK)) {
                     if (context.frostWalker == 0) {
                         sneaking = true;
                     }
-                    WC += sneaking ? (SNEAK_ONE_BLOCK_COST - WALK_ONE_BLOCK_COST) / 2 : 0;
+                    WC += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
                 }
             }
             double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false);
@@ -114,7 +117,7 @@ public class MovementTraverse extends Movement {
                     // If there's nothing in the way, and this isn't water, and we aren't sneak placing
                     // We can sprint =D
                     // Don't check for soul sand, since we can sprint on that too
-                    WC *= SPRINT_MULTIPLIER;
+                    WC *= context.sprintMultiplier;
                 }
                 return WC;
             }
@@ -142,7 +145,7 @@ public class MovementTraverse extends Movement {
                     return COST_INF;
                 }
                 double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true); // only include falling on the upper block to break
-                double WC = throughWater ? context.waterWalkSpeed : WALK_ONE_BLOCK_COST;
+                double WC = throughWater ? context.waterWalkSpeed : context.walkOneBlockCost;
                 for (int i = 0; i < 5; i++) {
                     int againstX = destX + HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP[i].getStepX();
                     int againstY = y - 1 + HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP[i].getStepY();
@@ -165,7 +168,7 @@ public class MovementTraverse extends Movement {
                 if ((blockSrc == Blocks.LILY_PAD || blockSrc instanceof CarpetBlock) && !srcDown.getFluidState().isEmpty()) {
                     return COST_INF; // we can stand on these but can't place against them
                 }
-                WC = WC * (SNEAK_ONE_BLOCK_COST / WALK_ONE_BLOCK_COST);//since we are sneak backplacing, we are sneaking lol
+                WC = WC * (context.sneakOneBlockCost / context.walkOneBlockCost);//since we are sneak backplacing, we are sneaking lol
                 return WC + placeCost + hardness1 + hardness2;
             }
             return COST_INF;
@@ -227,19 +230,15 @@ public class MovementTraverse extends Movement {
             return state;
         }
 
-        if (pb0.getBlock() instanceof FenceGateBlock || pb1.getBlock() instanceof FenceGateBlock) {
-            BlockPos blocked = !MovementHelper.isGatePassable(ctx, positionsToBreak[0], src.above()) ? positionsToBreak[0]
-                    : !MovementHelper.isGatePassable(ctx, positionsToBreak[1], src) ? positionsToBreak[1]
-                    : null;
-            if (blocked != null) {
-                Optional<Rotation> rotation = RotationUtils.reachable(ctx, blocked);
-                if (rotation.isPresent()) {
-                    return state.setTarget(new MovementState.MovementTarget(rotation.get(), true)).setInput(Input.CLICK_RIGHT, true);
-                }
-            }
+        if (!MovementHelper.openFenceGates(ctx, state, src, src.above(), dest, dest.above())) {
+            return state;
         }
 
-        boolean isTheBridgeBlockThere = MovementHelper.canWalkOn(ctx, positionToPlace) || ladder || MovementHelper.canUseFrostWalker(ctx, positionToPlace);
+        BlockState bridgeState = BlockStateInterface.get(ctx, positionToPlace);
+        boolean isTheBridgeBlockThere = MovementHelper.canWalkOn(ctx, positionToPlace, bridgeState)
+                || ladder
+                || MovementHelper.canUseFrostWalker(ctx, positionToPlace)
+                || (Baritone.settings().allowBubbleColumns.value && MovementHelper.isUpwardBubbleColumn(bridgeState));
         BlockPos feet = ctx.playerFeet();
         if (feet.getY() != dest.getY() && !ladder) {
             logDebug("Wrong Y coordinate");
@@ -355,7 +354,10 @@ public class MovementTraverse extends Movement {
         // if we're in the process of breaking blocks before walking forwards
         // or if this isn't a sneak place (the block is already there)
         // then it's safe to cancel this
-        return state.getStatus() != MovementStatus.RUNNING || MovementHelper.canWalkOn(ctx, dest.below());
+        BlockState below = BlockStateInterface.get(ctx, dest.below());
+        return state.getStatus() != MovementStatus.RUNNING
+                || MovementHelper.canWalkOn(ctx, dest.below(), below)
+                || (Baritone.settings().allowBubbleColumns.value && MovementHelper.isUpwardBubbleColumn(below));
     }
 
     @Override

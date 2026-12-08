@@ -97,6 +97,30 @@ public class CalculationContext {
     public final int minY;
     public final int maxY;
 
+    // Unified MC 26.3 entity-attribute snapshot & modern traversal settings
+    public final PlayerAttributesSnapshot attributes;
+    public final boolean useEntityAttributes;
+    public final boolean allowTrapdoors;
+    public final boolean allowScaffolding;
+    public final boolean allowBubbleColumns;
+    public final boolean allowPlaceInFluidsSource;
+    public final boolean allowPlaceInFluidsFlow;
+    public final boolean avoidUpdatingFallingBlocks;
+    public final boolean strictLiquidCheck;
+    public final boolean assumeStep;
+    public final double effectiveStepHeight;
+    public final boolean canStepFullBlock;
+    public final double blockReachDistance;
+    public final double walkOneBlockCost;
+    public final double sprintOneBlockCost;
+    public final double sprintMultiplier;
+    public final double sneakOneBlockCost;
+    public final double soulSandWalkCost;
+    public final double swimOneBlockCost;
+    public final double walkOffBlockCost;
+    public final double centerAfterFallCost;
+    private final double[] fallCostTable;
+
     public final PrecomputedData precomputedData;
 
     // memo for getMiningDurationTicks by position
@@ -124,16 +148,49 @@ public class CalculationContext {
                 new BlockStateInterface(baritone.getPlayerContext(), forUseOnAnotherThread),
                 new ToolSet(baritone.getPlayerContext().player()),
                 Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway(),
-                Baritone.settings().allowWaterBucketFall.value && Inventory.isHotbarSlot(baritone.getPlayerContext().player().getInventory().findSlotMatchingItem(getStackBucketWater())) && baritone.getPlayerContext().world().dimension() != Level.NETHER,
+                Baritone.settings().allowWaterBucketFall.value
+                        && hasWaterBucketInHotbar(baritone.getPlayerContext().player())
+                        && !PlayerAttributesSnapshot.doesWaterEvaporate(baritone.getPlayerContext().world()),
                 Baritone.settings().allowSprint.value && baritone.getPlayerContext().player().getFoodData().getFoodLevel() > 6,
                 frostWalkerLevel(baritone.getPlayerContext().player()),
-                waterSpeedMultiplier(baritone.getPlayerContext().player())
+                waterSpeedMultiplier(baritone.getPlayerContext().player()),
+                PlayerAttributesSnapshot.fromPlayer(baritone.getPlayerContext().player(), baritone.getPlayerContext().world())
         );
+    }
+
+    private static boolean hasWaterBucketInHotbar(LocalPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < 9; i++) {
+            if (inv.getItem(i).is(Items.WATER_BUCKET)) {
+                return true;
+            }
+        }
+        return player.getOffhandItem().is(Items.WATER_BUCKET);
     }
 
     // everything that needs a player or a world comes in as a parameter so you can build one of these with no game running
     // all the settings get snapshotted in here so nobody can accidentally read them differently
     protected CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, Level world, WorldData worldData, BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeedMultiplier) {
+        this(
+                baritone,
+                forUseOnAnotherThread,
+                world,
+                worldData,
+                bsi,
+                toolSet,
+                hasThrowaway,
+                hasWaterBucket,
+                canSprint,
+                frostWalker,
+                waterSpeedMultiplier,
+                PlayerAttributesSnapshot.DEFAULT.toBuilder().waterMovementEfficiency(waterSpeedMultiplier).build()
+        );
+    }
+
+    protected CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, Level world, WorldData worldData, BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeedMultiplier, PlayerAttributesSnapshot attributesSnapshot) {
         this.precomputedData = PrecomputedData.forCurrentSettings();
         this.safeForThreadedUse = forUseOnAnotherThread;
         this.baritone = baritone;
@@ -160,14 +217,83 @@ public class CalculationContext {
         this.allowDiagonalAscend = Baritone.settings().allowDiagonalAscend.value;
         this.allowDownward = Baritone.settings().allowDownward.value;
         this.minFallHeight = 3; // Minimum fall height used by MovementFall
-        this.maxFallHeightNoWater = Baritone.settings().maxFallHeightNoWater.value;
+        this.useEntityAttributes = Baritone.settings().useEntityAttributes.value;
+        this.attributes = attributesSnapshot != null ? attributesSnapshot : PlayerAttributesSnapshot.DEFAULT;
+        this.allowTrapdoors = Baritone.settings().allowTrapdoors.value;
+        this.allowScaffolding = Baritone.settings().allowScaffolding.value;
+        this.allowBubbleColumns = Baritone.settings().allowBubbleColumns.value;
+        this.allowPlaceInFluidsSource = Baritone.settings().allowPlaceInFluidsSource.value;
+        this.allowPlaceInFluidsFlow = Baritone.settings().allowPlaceInFluidsFlow.value;
+        this.avoidUpdatingFallingBlocks = Baritone.settings().avoidUpdatingFallingBlocks.value;
+        this.strictLiquidCheck = Baritone.settings().strictLiquidCheck.value;
+        this.assumeStep = Baritone.settings().assumeStep.value;
+
+        int configuredMaxFallNoWater = Baritone.settings().maxFallHeightNoWater.value;
+        this.maxFallHeightNoWater = this.useEntityAttributes
+                ? this.attributes.computeEffectiveMaxFallHeightNoWater(configuredMaxFallNoWater)
+                : configuredMaxFallNoWater;
         this.maxFallHeightBucket = Baritone.settings().maxFallHeightBucket.value;
-        double waterSpeed = ActionCosts.WALK_ONE_IN_WATER_COST * (1 - waterSpeedMultiplier) + ActionCosts.WALK_ONE_BLOCK_COST * waterSpeedMultiplier;
+
+        double stepAttr = this.useEntityAttributes ? this.attributes.stepHeight : PlayerAttributesSnapshot.DEFAULT_STEP_HEIGHT;
+        this.effectiveStepHeight = this.assumeStep ? Math.max(1.0, stepAttr) : stepAttr;
+        this.canStepFullBlock = this.effectiveStepHeight >= 1.0 - 1e-6;
+        this.blockReachDistance = this.useEntityAttributes
+                ? this.attributes.blockInteractionRange
+                : Baritone.settings().blockReachDistance.value;
+
+        double heuristicFloor = Math.max(0.5, Baritone.settings().costHeuristic.value);
+        if (this.useEntityAttributes && Math.abs(this.attributes.movementSpeed - PlayerAttributesSnapshot.DEFAULT_MOVEMENT_SPEED) > 1e-6) {
+            double speedRatio = Mth.clamp(this.attributes.movementSpeed / PlayerAttributesSnapshot.DEFAULT_MOVEMENT_SPEED, 0.2, 4.0);
+            this.walkOneBlockCost = Math.max(heuristicFloor, ActionCosts.WALK_ONE_BLOCK_COST / speedRatio);
+            this.sprintOneBlockCost = Math.max(heuristicFloor, ActionCosts.SPRINT_ONE_BLOCK_COST / speedRatio);
+            this.sprintMultiplier = this.sprintOneBlockCost / this.walkOneBlockCost;
+            this.walkOffBlockCost = this.walkOneBlockCost * 0.8;
+            this.centerAfterFallCost = this.walkOneBlockCost - this.walkOffBlockCost;
+        } else {
+            this.walkOneBlockCost = ActionCosts.WALK_ONE_BLOCK_COST;
+            this.sprintOneBlockCost = ActionCosts.SPRINT_ONE_BLOCK_COST;
+            this.sprintMultiplier = ActionCosts.SPRINT_MULTIPLIER;
+            this.walkOffBlockCost = ActionCosts.WALK_OFF_BLOCK_COST;
+            this.centerAfterFallCost = ActionCosts.CENTER_AFTER_FALL_COST;
+        }
+
+        if (this.useEntityAttributes && Math.abs(this.attributes.sneakingSpeed - PlayerAttributesSnapshot.DEFAULT_SNEAKING_SPEED) > 1e-6) {
+            double sneakRatio = Mth.clamp(this.attributes.sneakingSpeed / PlayerAttributesSnapshot.DEFAULT_SNEAKING_SPEED, 0.2, 3.0);
+            this.sneakOneBlockCost = Math.max(this.walkOneBlockCost, ActionCosts.SNEAK_ONE_BLOCK_COST / sneakRatio);
+        } else {
+            this.sneakOneBlockCost = ActionCosts.SNEAK_ONE_BLOCK_COST;
+        }
+
+        if (this.useEntityAttributes && this.attributes.movementEfficiency > 1e-6) {
+            // MC 26.3 LivingEntity.getBlockSpeedFactor(): Mth.lerp(MOVEMENT_EFFICIENCY, 0.4, 1.0)
+            double soulFactor = 0.4 + 0.6 * Mth.clamp(this.attributes.movementEfficiency, 0.0, 1.0);
+            double slowPenaltyRatio = (1.0 - soulFactor) / 0.6; // 1.0 at eff=0, 0.0 at eff=1
+            this.soulSandWalkCost = this.walkOneBlockCost * (1.0 + slowPenaltyRatio);
+        } else {
+            this.soulSandWalkCost = this.walkOneBlockCost * 2.0; // exact match to WALK_ONE_OVER_SOUL_SAND_COST at default
+        }
+
+        float effWaterMult = this.useEntityAttributes
+                ? Math.max(waterSpeedMultiplier, this.attributes.waterMovementEfficiency)
+                : waterSpeedMultiplier;
+        double baseSwimCost = ActionCosts.SWIM_ONE_BLOCK_COST;
+        if (this.useEntityAttributes && this.attributes.hasDolphinsGrace) {
+            baseSwimCost = Math.max(heuristicFloor, ActionCosts.SWIM_ONE_BLOCK_COST * 0.55);
+        }
+        this.swimOneBlockCost = baseSwimCost;
+
+        double waterSpeed = ActionCosts.WALK_ONE_IN_WATER_COST * (1 - effWaterMult) + this.walkOneBlockCost * effWaterMult;
         if (Baritone.settings().allowSwimming.value && this.canSprint) {
             // sprint swimming beats wading on the bottom, unless depth strider is good enough to flip that
-            waterSpeed = Math.min(waterSpeed, ActionCosts.SWIM_ONE_BLOCK_COST);
+            waterSpeed = Math.min(waterSpeed, this.swimOneBlockCost);
         }
-        this.waterWalkSpeed = waterSpeed;
+        if (this.useEntityAttributes && this.attributes.hasDolphinsGrace) {
+            waterSpeed = Math.min(waterSpeed, this.swimOneBlockCost);
+        }
+        this.waterWalkSpeed = Math.max(heuristicFloor, waterSpeed);
+        this.fallCostTable = this.useEntityAttributes
+                ? this.attributes.computeFallCostTable(Math.max(256, (this.maxY - this.minY) + 16))
+                : ActionCosts.FALL_N_BLOCKS_COST;
         this.breakBlockAdditionalCost = Baritone.settings().blockBreakAdditionalPenalty.value;
         this.backtrackCostFavoringCoefficient = Baritone.settings().backtrackCostFavoringCoefficient.value;
         this.jumpPenalty = Baritone.settings().jumpPenalty.value;
@@ -179,6 +305,16 @@ public class CalculationContext {
         this.worldBorder = bsi.worldBorder;
     }
 
+    public double fallCost(int height) {
+        if (height <= 0) {
+            return 0.0;
+        }
+        if (height < fallCostTable.length) {
+            return fallCostTable[height];
+        }
+        return fallCostTable[fallCostTable.length - 1] + (height - (fallCostTable.length - 1)) * 0.3;
+    }
+
     private static int frostWalkerLevel(LocalPlayer player) {
         // todo: technically there can now be datapack enchants that replace blocks with any other at any range
         int frostWalkerLevel = 0;
@@ -186,7 +322,7 @@ public class CalculationContext {
             ItemEnchantments itemEnchantments = player.getItemBySlot(slot).getEnchantments();
             for (Holder<Enchantment> enchant : itemEnchantments.keySet()) {
                 if (enchant.is(Enchantments.FROST_WALKER) && enchant.value().matchingSlot(slot)) {
-                    frostWalkerLevel = itemEnchantments.getLevel(enchant);
+                    frostWalkerLevel = Math.max(frostWalkerLevel, itemEnchantments.getLevel(enchant));
                 }
             }
         }
@@ -275,10 +411,10 @@ public class CalculationContext {
         if (!worldBorder.canPlaceAt(x, z)) {
             return COST_INF;
         }
-        if (!Baritone.settings().allowPlaceInFluidsSource.value && current.getFluidState().isSource()) {
+        if (!allowPlaceInFluidsSource && current.getFluidState().isSource()) {
             return COST_INF;
         }
-        if (!Baritone.settings().allowPlaceInFluidsFlow.value && !current.getFluidState().isEmpty() && !current.getFluidState().isSource()) {
+        if (!allowPlaceInFluidsFlow && !current.getFluidState().isEmpty() && !current.getFluidState().isSource()) {
             return COST_INF;
         }
         return placeBlockCost;

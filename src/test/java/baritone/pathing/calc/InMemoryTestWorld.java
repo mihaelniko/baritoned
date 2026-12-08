@@ -20,6 +20,7 @@ package baritone.pathing.calc;
 import baritone.Baritone;
 import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.PlayerAttributesSnapshot;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.ToolSet;
 import baritone.utils.pathing.BetterWorldBorder;
@@ -147,6 +148,11 @@ final class InMemoryTestWorld {
                 hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed);
     }
 
+    TestCalculationContext createContext(PlayerAttributesSnapshot attributes) {
+        return new TestCalculationContext(toBsi(), fakeToolSet(),
+                true, true, true, 0, attributes.waterMovementEfficiency, attributes);
+    }
+
     TestCalculationContext createContext() {
         return createContext(true, true, true, 0, 0.0f);
     }
@@ -154,6 +160,10 @@ final class InMemoryTestWorld {
     static class TestCalculationContext extends CalculationContext {
         TestCalculationContext(BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeed) {
             super(null, true, null, null, bsi, toolSet, hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed);
+        }
+
+        TestCalculationContext(BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeed, PlayerAttributesSnapshot attributes) {
+            super(null, true, null, null, bsi, toolSet, hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed, attributes);
         }
     }
 }

@@ -116,6 +116,23 @@ public abstract class Movement implements IMovement, MovementHelper {
     }
 
     /**
+     * Subclasses that explicitly control vertical water / buoyancy / recovery physics (such as 3D underwater
+     * swimming, downward bubble columns, or MLG bucket recovery) override this to bypass the default
+     * surface-waterline clamping and automatic jump-in-water hook.
+     */
+    protected boolean managesOwnWaterPhysics() {
+        return false;
+    }
+
+    /**
+     * Subclasses that intentionally enter 1-block-tall crawl spaces override this so wall-breaking does not
+     * falsely trigger during pose transitions.
+     */
+    protected boolean suppressesInWallMining() {
+        return false;
+    }
+
+    /**
      * Handles the execution of the latest Movement
      * State, and offers a Status to the calling class.
      *
@@ -125,7 +142,7 @@ public abstract class Movement implements IMovement, MovementHelper {
     public MovementStatus update() {
         ctx.player().getAbilities().flying = false;
         currentState = updateState(currentState);
-        if (MovementHelper.isLiquid(ctx, ctx.playerFeet()) || ctx.player().isInWater()) {
+        if (!managesOwnWaterPhysics() && (MovementHelper.isLiquid(ctx, ctx.playerFeet()) || ctx.player().isInWater())) {
             if (shouldSwim()) {
                 // sprint is what enters and keeps the swim state. vanilla only STARTS sprinting from
                 // the key while on the ground or eye-underwater, and actively cancels it at the water
@@ -154,7 +171,7 @@ public abstract class Movement implements IMovement, MovementHelper {
                 }
             }
         }
-        if (ctx.player().isInWall()) {
+        if (ctx.player().isInWall() && !suppressesInWallMining()) {
             ctx.getSelectedBlock().ifPresent(pos -> MovementHelper.switchToBestToolFor(ctx, BlockStateInterface.get(ctx, pos)));
             currentState.setInput(Input.CLICK_LEFT, true);
         }

@@ -60,6 +60,11 @@ public class ToolSet {
     private final ToDoubleFunction<Block> backendCalculation;
 
     private final LocalPlayer player;
+    private final ItemStack[] hotbarSnapshot;
+    private final int selectedSlotSnapshot;
+    private final double blockBreakSpeed;
+    private final double baseMiningEfficiency;
+    private final double submergedMiningSpeed;
 
     /**
      * Used for evaluating the material cost of a tool.
@@ -79,12 +84,59 @@ public class ToolSet {
     public ToolSet(LocalPlayer player) {
         breakStrengthCache = new Object2DoubleOpenHashMap<>();
         this.player = player;
+        if (player != null) {
+            ItemStack[] snap = new ItemStack[9];
+            for (int i = 0; i < 9; i++) {
+                snap[i] = player.getInventory().getItem(i).copy();
+            }
+            this.hotbarSnapshot = snap;
+            this.selectedSlotSnapshot = player.getInventory().getSelectedSlot();
+            if (Baritone.settings().useEntityAttributes.value) {
+                this.blockBreakSpeed = Math.max(0.0, player.getAttributeValue(Attributes.BLOCK_BREAK_SPEED));
+                double heldEff = getItemMiningEfficiency(player.getMainHandItem());
+                this.baseMiningEfficiency = Math.max(0.0, player.getAttributeValue(Attributes.MINING_EFFICIENCY) - heldEff);
+                this.submergedMiningSpeed = Math.max(0.0, player.getAttributeValue(Attributes.SUBMERGED_MINING_SPEED));
+            } else {
+                this.blockBreakSpeed = 1.0;
+                this.baseMiningEfficiency = 0.0;
+                this.submergedMiningSpeed = 0.2;
+            }
+        } else {
+            this.hotbarSnapshot = null;
+            this.selectedSlotSnapshot = 0;
+            this.blockBreakSpeed = 1.0;
+            this.baseMiningEfficiency = 0.0;
+            this.submergedMiningSpeed = 0.2;
+        }
 
-        if (Baritone.settings().considerPotionEffects.value) {
-            double amplifier = potionAmplifier();
-            backendCalculation = b -> amplifier * this.getBestDestructionTime(b);
+        double multiplier = this.blockBreakSpeed;
+        if (Baritone.settings().considerPotionEffects.value && player != null) {
+            multiplier *= potionAmplifier();
+        }
+        if (multiplier != 1.0) {
+            final double amp = multiplier;
+            backendCalculation = b -> amp * this.getBestDestructionTime(b);
         } else {
             backendCalculation = this::getBestDestructionTime;
+        }
+    }
+
+    /**
+     * Headless constructor for unit testing attribute-scaled mining speeds without a live {@link LocalPlayer}.
+     */
+    protected ToolSet(ItemStack[] hotbar, int selectedSlot, double blockBreakSpeed, double baseMiningEfficiency, double submergedMiningSpeed, double potionAmplifier) {
+        this.breakStrengthCache = new Object2DoubleOpenHashMap<>();
+        this.player = null;
+        this.hotbarSnapshot = hotbar != null ? hotbar.clone() : null;
+        this.selectedSlotSnapshot = selectedSlot;
+        this.blockBreakSpeed = Math.max(0.0, blockBreakSpeed);
+        this.baseMiningEfficiency = Math.max(0.0, baseMiningEfficiency);
+        this.submergedMiningSpeed = Math.max(0.0, submergedMiningSpeed);
+        final double amp = this.blockBreakSpeed * potionAmplifier;
+        if (amp != 1.0) {
+            this.backendCalculation = b -> amp * this.getBestDestructionTime(b);
+        } else {
+            this.backendCalculation = this::getBestDestructionTime;
         }
     }
 
@@ -98,6 +150,18 @@ public class ToolSet {
         synchronized (breakStrengthCache) {
             return breakStrengthCache.computeIfAbsent(state.getBlock(), backendCalculation);
         }
+    }
+
+    /**
+     * Underwater-aware variant applying MC 26.3 {@code Attributes.SUBMERGED_MINING_SPEED}
+     * (default {@code 0.2}, or {@code 1.0} with Aqua Affinity) when mining while submerged.
+     */
+    public double getStrVsBlock(BlockState state, boolean submerged) {
+        double base = getStrVsBlock(state);
+        if (!submerged || base <= 0) {
+            return base;
+        }
+        return base * Math.min(1.0, submergedMiningSpeed);
     }
 
     /**
@@ -165,7 +229,7 @@ public class ToolSet {
         possible, this lets us make pathing depend on the actual tool to be used (if auto tool is disabled)
         */
         if (!Baritone.settings().autoTool.value && pathingCalculation) {
-            return player.getInventory().getSelectedSlot();
+            return hotbarSnapshot != null ? selectedSlotSnapshot : player.getInventory().getSelectedSlot();
         }
 
         int best = 0;
@@ -174,7 +238,7 @@ public class ToolSet {
         boolean bestSilkTouch = false;
         BlockState blockState = b.defaultBlockState();
         for (int i = 0; i < 9; i++) {
-            ItemStack itemStack = player.getInventory().getItem(i);
+            ItemStack itemStack = hotbarSnapshot != null ? hotbarSnapshot[i] : player.getInventory().getItem(i);
             if (!Baritone.settings().useSwordToMine.value && itemStack.is(ItemTags.SWORDS)) {
                 continue;
             }
@@ -182,7 +246,7 @@ public class ToolSet {
             if (Baritone.settings().itemSaver.value && (itemStack.getDamageValue() + Baritone.settings().itemSaverThreshold.value) >= itemStack.getMaxDamage() && itemStack.getMaxDamage() > 1) {
                 continue;
             }
-            double speed = calculateSpeedVsBlock(itemStack, blockState);
+            double speed = calculateSpeedVsBlock(itemStack, blockState, baseMiningEfficiency);
             boolean silkTouch = hasSilkTouch(itemStack);
             if (speed > highestSpeed) {
                 highestSpeed = speed;
@@ -209,13 +273,31 @@ public class ToolSet {
      * @param b the blockstate to be mined
      * @return A double containing the destruction ticks with the best tool
      */
-    private double getBestDestructionTime(Block b) {
-        ItemStack stack = player.getInventory().getItem(getBestSlot(b, false, true));
-        return calculateSpeedVsBlock(stack, b.defaultBlockState()) * avoidanceMultiplier(b);
+    protected double getBestDestructionTime(Block b) {
+        int slot = getBestSlot(b, false, true);
+        ItemStack stack = hotbarSnapshot != null ? hotbarSnapshot[slot] : player.getInventory().getItem(slot);
+        return calculateSpeedVsBlock(stack, b.defaultBlockState(), baseMiningEfficiency) * avoidanceMultiplier(b);
     }
 
     private double avoidanceMultiplier(Block b) {
         return Baritone.settings().blocksToAvoidBreaking.value.contains(b) ? Baritone.settings().avoidBreakingMultiplier.value : 1;
+    }
+
+    private static float getItemMiningEfficiency(ItemStack item) {
+        if (item == null || item.isEmpty()) {
+            return 0.0f;
+        }
+        float bonus = 0.0f;
+        final ItemEnchantments itemEnchantments = item.getEnchantments();
+        for (Holder<Enchantment> enchant : itemEnchantments.keySet()) {
+            List<EnchantmentAttributeEffect> effects = enchant.value().getEffects(EnchantmentEffectComponents.ATTRIBUTES);
+            for (EnchantmentAttributeEffect e : effects) {
+                if (e.attribute().is(Attributes.MINING_EFFICIENCY.unwrapKey().get())) {
+                    bonus += e.amount().calculate(itemEnchantments.getLevel(enchant));
+                }
+            }
+        }
+        return bonus;
     }
 
     /**
@@ -227,6 +309,10 @@ public class ToolSet {
      * @return how long it would take in ticks
      */
     public static double calculateSpeedVsBlock(ItemStack item, BlockState state) {
+        return calculateSpeedVsBlock(item, state, 0.0);
+    }
+
+    public static double calculateSpeedVsBlock(ItemStack item, BlockState state, double extraMiningEfficiency) {
         float hardness;
         try {
             hardness = state.getDestroySpeed(null, null);
@@ -240,16 +326,7 @@ public class ToolSet {
 
         float speed = item.getDestroySpeed(state);
         if (speed > 1) {
-            final ItemEnchantments itemEnchantments = item.getEnchantments();
-            OUTER: for (Holder<Enchantment> enchant : itemEnchantments.keySet()) {
-                List<EnchantmentAttributeEffect> effects = enchant.value().getEffects(EnchantmentEffectComponents.ATTRIBUTES);
-                for (EnchantmentAttributeEffect e : effects) {
-                    if (e.attribute().is(Attributes.MINING_EFFICIENCY.unwrapKey().get())) {
-                        speed += e.amount().calculate(itemEnchantments.getLevel(enchant));
-                        break OUTER;
-                    }
-                }
-            }
+            speed += getItemMiningEfficiency(item) + (float) extraMiningEfficiency;
         }
 
         speed /= hardness;
@@ -261,14 +338,21 @@ public class ToolSet {
     }
 
     /**
-     * Calculates any modifier to breaking time based on status effects.
+     * Calculates any modifier to breaking time based on status effects (including Conduit Power).
      *
      * @return a double to scale block breaking speed.
      */
     private double potionAmplifier() {
         double speed = 1;
+        int digSpeedAmp = -1;
         if (player.hasEffect(MobEffects.HASTE)) {
-            speed *= 1 + (player.getEffect(MobEffects.HASTE).getAmplifier() + 1) * 0.2;
+            digSpeedAmp = Math.max(digSpeedAmp, player.getEffect(MobEffects.HASTE).getAmplifier());
+        }
+        if (player.hasEffect(MobEffects.CONDUIT_POWER)) {
+            digSpeedAmp = Math.max(digSpeedAmp, player.getEffect(MobEffects.CONDUIT_POWER).getAmplifier());
+        }
+        if (digSpeedAmp >= 0) {
+            speed *= 1 + (digSpeedAmp + 1) * 0.2;
         }
         if (player.hasEffect(MobEffects.MINING_FATIGUE)) {
             switch (player.getEffect(MobEffects.MINING_FATIGUE).getAmplifier()) {

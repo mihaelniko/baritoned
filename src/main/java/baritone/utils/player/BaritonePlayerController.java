@@ -17,6 +17,7 @@
 
 package baritone.utils.player;
 
+import baritone.api.BaritoneAPI;
 import baritone.api.utils.IPlayerController;
 import baritone.utils.accessor.IPlayerControllerMP;
 import net.minecraft.client.Minecraft;
@@ -95,5 +96,13 @@ public final class BaritonePlayerController implements IPlayerController {
     @Override
     public void setHittingBlock(boolean hittingBlock) {
         ((IPlayerControllerMP) mc.gameMode).setIsHittingBlock(hittingBlock);
+    }
+
+    @Override
+    public double getBlockReachDistance() {
+        if (mc.player != null && BaritoneAPI.getSettings().useEntityAttributes.value) {
+            return mc.player.blockInteractionRange();
+        }
+        return IPlayerController.super.getBlockReachDistance();
     }
 }

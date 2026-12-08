@@ -327,7 +327,15 @@ public class MoveExpanderEquivalenceTest {
                     Blocks.ICE.defaultBlockState(),
                     Blocks.GLASS.defaultBlockState(),
                     Blocks.FARMLAND.defaultBlockState(),
-                    Blocks.OAK_FENCE_GATE.defaultBlockState()
+                    Blocks.OAK_FENCE_GATE.defaultBlockState(),
+                    Blocks.OAK_TRAPDOOR.defaultBlockState(),
+                    Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true),
+                    Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.HALF, net.minecraft.world.level.block.state.properties.Half.TOP),
+                    Blocks.IRON_TRAPDOOR.defaultBlockState(),
+                    Blocks.SCAFFOLDING.defaultBlockState(),
+                    Blocks.BUBBLE_COLUMN.defaultBlockState().setValue(BubbleColumnBlock.DRAG_DOWN, false),
+                    Blocks.BUBBLE_COLUMN.defaultBlockState().setValue(BubbleColumnBlock.DRAG_DOWN, true),
+                    Blocks.TWISTING_VINES.defaultBlockState()
             };
 
             Random rng = new Random(20261208L);

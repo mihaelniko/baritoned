@@ -75,11 +75,11 @@ public interface MovementHelper extends ActionCosts, Helper {
         // same as the one below except the "is this block ever ok to break" bit is precomputed instead of a list scan every time
         return !context.bsi.worldBorder.canPlaceAt(x, z)
                 || context.precomputedData.neverBreak(context.bsi, state)
-                || avoidAdjacentBreaking(context.bsi, x, y + 1, z, true)
-                || avoidAdjacentBreaking(context.bsi, x + 1, y, z, false)
-                || avoidAdjacentBreaking(context.bsi, x - 1, y, z, false)
-                || avoidAdjacentBreaking(context.bsi, x, y, z + 1, false)
-                || avoidAdjacentBreaking(context.bsi, x, y, z - 1, false);
+                || avoidAdjacentBreaking(context.bsi, x, y + 1, z, true, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                || avoidAdjacentBreaking(context.bsi, x + 1, y, z, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                || avoidAdjacentBreaking(context.bsi, x - 1, y, z, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                || avoidAdjacentBreaking(context.bsi, x, y, z + 1, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                || avoidAdjacentBreaking(context.bsi, x, y, z - 1, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck);
     }
 
     static boolean avoidBreaking(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
@@ -99,6 +99,13 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static boolean avoidAdjacentBreaking(BlockStateInterface bsi, int x, int y, int z, boolean directlyAbove) {
+        return avoidAdjacentBreaking(bsi, x, y, z, directlyAbove,
+                Baritone.settings().avoidUpdatingFallingBlocks.value,
+                Baritone.settings().strictLiquidCheck.value);
+    }
+
+    static boolean avoidAdjacentBreaking(BlockStateInterface bsi, int x, int y, int z, boolean directlyAbove,
+                                         boolean avoidUpdatingFallingBlocks, boolean strictLiquidCheck) {
         // returns true if you should avoid breaking a block that's adjacent to this one (e.g. lava that will start flowing if you give it a path)
         // this is only called for north, south, east, west, and up. this is NOT called for down.
         // we assume that it's ALWAYS okay to break the block thats ABOVE liquid
@@ -107,14 +114,14 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (!directlyAbove // it is fine to mine a block that has a falling block directly above, this (the cost of breaking the stacked fallings) is included in cost calculations
                 // therefore if directlyAbove is true, we will actually ignore if this is falling
                 && block instanceof FallingBlock // obviously, this check is only valid for falling blocks
-                && Baritone.settings().avoidUpdatingFallingBlocks.value // and if the setting is enabled
+                && avoidUpdatingFallingBlocks // and if the setting is enabled
                 && FallingBlock.isFree(bsi.get0(x, y - 1, z))) { // and if it would fall (i.e. it's unsupported)
             return true; // dont break a block that is adjacent to unsupported gravel because it can cause really weird stuff
         }
         // only pure liquids for now
         // waterlogged blocks can have closed bottom sides and such
         if (block instanceof LiquidBlock) {
-            if (directlyAbove || Baritone.settings().strictLiquidCheck.value) {
+            if (directlyAbove || strictLiquidCheck) {
                 return true;
             }
             int level = state.getValue(LiquidBlock.LEVEL);
@@ -136,11 +143,11 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static boolean canWalkThrough(CalculationContext context, int x, int y, int z, BlockState state) {
-        return context.precomputedData.canWalkThrough(context.bsi, x, y, z, state);
+        return context.precomputedData.canWalkThrough(context.bsi, x, y, z, state, context.precomputedData.flags(state), context.assumeWalkOnWater);
     }
 
     static boolean canWalkThrough(CalculationContext context, int x, int y, int z) {
-        return context.precomputedData.canWalkThrough(context.bsi, x, y, z, context.get(x, y, z));
+        return canWalkThrough(context, x, y, z, context.get(x, y, z));
     }
 
     static boolean canWalkThrough(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
@@ -159,16 +166,25 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block instanceof AirBlock) {
             return YES;
         }
-        if (block instanceof BaseFireBlock || block == Blocks.COBWEB || block == Blocks.END_PORTAL || block == Blocks.COCOA || block instanceof AbstractSkullBlock || block == Blocks.BUBBLE_COLUMN || block instanceof ShulkerBoxBlock || block instanceof SlabBlock || block instanceof TrapDoorBlock || block == Blocks.HONEY_BLOCK || block == Blocks.END_ROD || block == Blocks.SWEET_BERRY_BUSH || block == Blocks.POINTED_DRIPSTONE || block instanceof AmethystClusterBlock || block instanceof AzaleaBlock) {
+        if (Baritone.settings().blocksToAvoid.value.contains(block)) {
+            return NO;
+        }
+        if (block == Blocks.BUBBLE_COLUMN) {
+            return (Baritone.settings().allowBubbleColumns.value && !state.getValue(BubbleColumnBlock.DRAG_DOWN)) ? YES : NO;
+        }
+        if (block instanceof TrapDoorBlock) {
+            return (Baritone.settings().allowTrapdoors.value && state.getValue(TrapDoorBlock.OPEN) && state.getFluidState().isEmpty()) ? YES : NO;
+        }
+        if (block == Blocks.SCAFFOLDING) {
+            return (Baritone.settings().allowScaffolding.value && state.getFluidState().isEmpty()) ? YES : NO;
+        }
+        if (block instanceof BaseFireBlock || block == Blocks.COBWEB || block == Blocks.END_PORTAL || block == Blocks.COCOA || block instanceof AbstractSkullBlock || block instanceof ShulkerBoxBlock || block instanceof SlabBlock || block == Blocks.HONEY_BLOCK || block == Blocks.END_ROD || block == Blocks.SWEET_BERRY_BUSH || block == Blocks.POINTED_DRIPSTONE || block instanceof AmethystClusterBlock || block instanceof AzaleaBlock) {
             return NO;
         }
         if (block == Blocks.BIG_DRIPLEAF) {
             return NO;
         }
         if (block == Blocks.POWDER_SNOW || block == Blocks.WITHER_ROSE) {
-            return NO;
-        }
-        if (Baritone.settings().blocksToAvoid.value.contains(block)) {
             return NO;
         }
         if (block instanceof DoorBlock) {
@@ -204,6 +220,10 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static boolean canWalkThroughPosition(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
+        return canWalkThroughPosition(bsi, x, y, z, state, Baritone.settings().assumeWalkOnWater.value);
+    }
+
+    static boolean canWalkThroughPosition(BlockStateInterface bsi, int x, int y, int z, BlockState state, boolean assumeWalkOnWater) {
         Block block = state.getBlock();
 
         if (block instanceof CarpetBlock) {
@@ -231,7 +251,7 @@ public interface MovementHelper extends ActionCosts, Helper {
                 return false;
             }
             // Everything after this point has to be a special case as it relies on the water not being flowing, which means a special case is needed.
-            if (Baritone.settings().assumeWalkOnWater.value) {
+            if (assumeWalkOnWater) {
                 return false;
             }
 
@@ -256,6 +276,12 @@ public interface MovementHelper extends ActionCosts, Helper {
                 || block == Blocks.COBWEB
                 || block == Blocks.VINE
                 || block == Blocks.LADDER
+                || block == Blocks.WEEPING_VINES
+                || block == Blocks.WEEPING_VINES_PLANT
+                || block == Blocks.TWISTING_VINES
+                || block == Blocks.TWISTING_VINES_PLANT
+                || block == Blocks.SCAFFOLDING
+                || block == Blocks.BUBBLE_COLUMN
                 || block == Blocks.COCOA
                 || block == Blocks.POWDER_SNOW
                 || block == Blocks.SWEET_BERRY_BUSH
@@ -369,6 +395,9 @@ public interface MovementHelper extends ActionCosts, Helper {
 
     static boolean avoidWalkingInto(BlockState state) {
         Block block = state.getBlock();
+        if (block == Blocks.BUBBLE_COLUMN) {
+            return !(Baritone.settings().allowBubbleColumns.value && !state.getValue(BubbleColumnBlock.DRAG_DOWN));
+        }
         return !state.getFluidState().isEmpty()
                 || (block == Blocks.MAGMA_BLOCK && !Baritone.settings().allowWalkOnMagmaBlocks.value)
                 || block == Blocks.CACTUS
@@ -381,8 +410,7 @@ public interface MovementHelper extends ActionCosts, Helper {
                 || (block instanceof CampfireBlock && state.getValue(CampfireBlock.LIT))
                 || block instanceof BaseFireBlock
                 || block == Blocks.END_PORTAL
-                || block == Blocks.COBWEB
-                || block == Blocks.BUBBLE_COLUMN;
+                || block == Blocks.COBWEB;
     }
 
     /**
@@ -421,6 +449,14 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block == Blocks.LADDER || (isClimbable(block) && Baritone.settings().allowVines.value)) { // TODO reconsider this
             return YES;
         }
+        if (block == Blocks.SCAFFOLDING) {
+            return Baritone.settings().allowScaffolding.value ? YES : NO;
+        }
+        if (block instanceof TrapDoorBlock) {
+            return (Baritone.settings().allowTrapdoors.value
+                    && !state.getValue(TrapDoorBlock.OPEN)
+                    && state.getValue(TrapDoorBlock.HALF) == Half.TOP) ? YES : NO;
+        }
         if (block == Blocks.FARMLAND || block == Blocks.DIRT_PATH || block == Blocks.SOUL_SAND || block == Blocks.MUD) {
             return YES;
         }
@@ -433,12 +469,6 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block instanceof StairBlock) {
             return YES;
         }
-        if (isWater(state) && !isWaterloggedSolidTop(state)) {
-            return MAYBE;
-        }
-        if (MovementHelper.isLava(state) && Baritone.settings().assumeWalkOnLava.value) {
-            return MAYBE;
-        }
         if (block instanceof SlabBlock) {
             if (!Baritone.settings().allowWalkOnBottomSlab.value) {
                 if (state.getValue(SlabBlock.TYPE) != SlabType.BOTTOM) {
@@ -448,10 +478,20 @@ public interface MovementHelper extends ActionCosts, Helper {
             }
             return YES;
         }
+        if (isWater(state) && !isWaterloggedSolidTop(state)) {
+            return MAYBE;
+        }
+        if (MovementHelper.isLava(state) && Baritone.settings().assumeWalkOnLava.value) {
+            return MAYBE;
+        }
         return NO;
     }
 
     static boolean canWalkOnPosition(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
+        return canWalkOnPosition(bsi, x, y, z, state, Baritone.settings().assumeWalkOnWater.value);
+    }
+
+    static boolean canWalkOnPosition(BlockStateInterface bsi, int x, int y, int z, BlockState state, boolean assumeWalkOnWater) {
         Block block = state.getBlock();
         if (isWater(state)) {
             // since this is called literally millions of times per second, the benefit of not allocating millions of useless "pos.up()"
@@ -463,11 +503,11 @@ public interface MovementHelper extends ActionCosts, Helper {
             }
             if (MovementHelper.isFlowing(x, y, z, state, bsi) || upState.getFluidState().getType() == Fluids.FLOWING_WATER) {
                 // the only scenario in which we can walk on flowing water is if it's under still water with jesus off
-                return isWater(upState) && !Baritone.settings().assumeWalkOnWater.value;
+                return isWater(upState) && !assumeWalkOnWater;
             }
             // if assumeWalkOnWater is on, we can only walk on water if there isn't water above it
             // if assumeWalkOnWater is off, we can only walk on water if there is water above it
-            return isWater(upState) ^ Baritone.settings().assumeWalkOnWater.value;
+            return isWater(upState) ^ assumeWalkOnWater;
         }
 
         if (MovementHelper.isLava(state) && !MovementHelper.isFlowing(x, y, z, state, bsi) && Baritone.settings().assumeWalkOnLava.value) { // if we get here it means that assumeWalkOnLava must be true, so put it last
@@ -478,7 +518,7 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static boolean canWalkOn(CalculationContext context, int x, int y, int z, BlockState state) {
-        return context.precomputedData.canWalkOn(context.bsi, x, y, z, state);
+        return context.precomputedData.canWalkOn(context.bsi, x, y, z, state, context.precomputedData.flags(state), context.assumeWalkOnWater);
     }
 
     static boolean canWalkOn(CalculationContext context, int x, int y, int z) {
@@ -608,6 +648,70 @@ public interface MovementHelper extends ActionCosts, Helper {
      * Also doubles as "If I start a movement on this, can weird things happen?"
      * because movements can end/start on these blocks despite them not being canWalkOn.
      */
+    static boolean isHandOpenableTrapdoor(Block block) {
+        return block instanceof TrapDoorBlock && block != Blocks.IRON_TRAPDOOR;
+    }
+
+    static boolean isUpwardBubbleColumn(BlockState state) {
+        return state.getBlock() == Blocks.BUBBLE_COLUMN && !state.getValue(BubbleColumnBlock.DRAG_DOWN);
+    }
+
+    static boolean isDownwardBubbleColumn(BlockState state) {
+        return state.getBlock() == Blocks.BUBBLE_COLUMN && state.getValue(BubbleColumnBlock.DRAG_DOWN);
+    }
+
+    /**
+     * Mirrors MC 26.3 {@code LivingEntity.trapdoorUsableAsLadder(BlockPos, BlockState)}:
+     * an open (or hand-openable) trapdoor directly above a {@link Blocks#LADDER} with matching {@code FACING}
+     * functions as a continuation of the ladder shaft.
+     */
+    static boolean isTrapdoorUsableAsLadder(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
+        if (!(state.getBlock() instanceof TrapDoorBlock)) {
+            return false;
+        }
+        if (!state.getValue(TrapDoorBlock.OPEN) && !isHandOpenableTrapdoor(state.getBlock())) {
+            return false;
+        }
+        BlockState below = bsi.get0(x, y - 1, z);
+        return below.is(Blocks.LADDER)
+                && below.getValue(LadderBlock.FACING) == state.getValue(TrapDoorBlock.FACING);
+    }
+
+    static boolean isInteractiveBlock(BlockState state) {
+        Block block = state.getBlock();
+        return block instanceof ChestBlock
+                || block instanceof EnderChestBlock
+                || block instanceof BarrelBlock
+                || block instanceof ShulkerBoxBlock
+                || block instanceof AbstractFurnaceBlock
+                || block instanceof CraftingTableBlock
+                || block instanceof AnvilBlock
+                || block instanceof EnchantingTableBlock
+                || block instanceof BrewingStandBlock
+                || block instanceof BeaconBlock
+                || block instanceof DispenserBlock
+                || block instanceof HopperBlock
+                || block instanceof BedBlock
+                || block instanceof ButtonBlock
+                || block instanceof LeverBlock
+                || block instanceof DoorBlock
+                || block instanceof TrapDoorBlock
+                || block instanceof FenceGateBlock
+                || block instanceof NoteBlock
+                || block instanceof RepeaterBlock
+                || block instanceof ComparatorBlock
+                || block instanceof LecternBlock
+                || block instanceof LoomBlock
+                || block instanceof CartographyTableBlock
+                || block instanceof GrindstoneBlock
+                || block instanceof SmithingTableBlock
+                || block instanceof StonecutterBlock
+                || block instanceof BellBlock
+                || block instanceof CrafterBlock
+                || block instanceof RespawnAnchorBlock
+                || block instanceof ChiseledBookShelfBlock;
+    }
+
     static boolean isClimbable(Block block) {
         return block == Blocks.LADDER
             || block == Blocks.VINE
@@ -655,11 +759,11 @@ public interface MovementHelper extends ActionCosts, Helper {
             if (strVsBlock <= 0) {
                 return COST_INF;
             }
-            if (avoidAdjacentBreaking(context.bsi, x, y + 1, z, true)
-                    || avoidAdjacentBreaking(context.bsi, x + 1, y, z, false)
-                    || avoidAdjacentBreaking(context.bsi, x - 1, y, z, false)
-                    || avoidAdjacentBreaking(context.bsi, x, y, z + 1, false)
-                    || avoidAdjacentBreaking(context.bsi, x, y, z - 1, false)) {
+            if (avoidAdjacentBreaking(context.bsi, x, y + 1, z, true, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                    || avoidAdjacentBreaking(context.bsi, x + 1, y, z, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                    || avoidAdjacentBreaking(context.bsi, x - 1, y, z, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                    || avoidAdjacentBreaking(context.bsi, x, y, z + 1, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)
+                    || avoidAdjacentBreaking(context.bsi, x, y, z - 1, false, context.avoidUpdatingFallingBlocks, context.strictLiquidCheck)) {
                 return COST_INF;
             }
             double result = 1 / strVsBlock;
@@ -716,7 +820,7 @@ public interface MovementHelper extends ActionCosts, Helper {
             boolean includeFalling
     ) {
         PrecomputedData pre = context.precomputedData;
-        if (pre.canWalkThrough(context.bsi, x, y, z, state, flags)) {
+        if (pre.canWalkThrough(context.bsi, x, y, z, state, flags, context.assumeWalkOnWater)) {
             return 0;
         }
         if ((flags & PrecomputedData.IS_LIQUID_MASK) != 0) {
@@ -736,11 +840,13 @@ public interface MovementHelper extends ActionCosts, Helper {
         BlockStateInterface bsi = context.bsi;
         long[] bsiKeys = buf.bsiKeys;
         BlockState[] bsiVals = buf.bsiVals;
-        if (avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y + 1, z, true)
-                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x + 1, y, z, false)
-                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x - 1, y, z, false)
-                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y, z + 1, false)
-                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y, z - 1, false)) {
+        boolean avoidFalling = context.avoidUpdatingFallingBlocks;
+        boolean strictLiquid = context.strictLiquidCheck;
+        if (avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y + 1, z, true, avoidFalling, strictLiquid)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x + 1, y, z, false, avoidFalling, strictLiquid)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x - 1, y, z, false, avoidFalling, strictLiquid)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y, z + 1, false, avoidFalling, strictLiquid)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y, z - 1, false, avoidFalling, strictLiquid)) {
             return COST_INF;
         }
         double result = 1 / strVsBlock;
@@ -764,7 +870,9 @@ public interface MovementHelper extends ActionCosts, Helper {
             int x,
             int y,
             int z,
-            boolean directlyAbove
+            boolean directlyAbove,
+            boolean avoidUpdatingFallingBlocks,
+            boolean strictLiquidCheck
     ) {
         BlockState state = bsi.getFast(x, y, z, bsiKeys, bsiVals);
         int flags = pre.flags(state);
@@ -773,13 +881,13 @@ public interface MovementHelper extends ActionCosts, Helper {
         }
         if (!directlyAbove
                 && (flags & PrecomputedData.IS_FALLING_MASK) != 0
-                && Baritone.settings().avoidUpdatingFallingBlocks.value
+                && avoidUpdatingFallingBlocks
                 && FallingBlock.isFree(bsi.getFast(x, y - 1, z, bsiKeys, bsiVals))) {
             return true;
         }
         if ((flags & PrecomputedData.IS_LIQUID_MASK) != 0) {
             if (state.getBlock() instanceof LiquidBlock) {
-                if (directlyAbove || Baritone.settings().strictLiquidCheck.value) {
+                if (directlyAbove || strictLiquidCheck) {
                     return true;
                 }
                 int level = state.getValue(LiquidBlock.LEVEL);
@@ -975,6 +1083,39 @@ public interface MovementHelper extends ActionCosts, Helper {
                 state.setTarget(new MovementState.MovementTarget(RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.calculateBlockCenter(ctx.world(), pos), ctx.playerRotations()), true))
                         .setInput(Input.CLICK_RIGHT, true);
                 return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean openTrapdoors(IPlayerContext ctx, MovementState state, BetterBlockPos... positions) {
+        if (!Baritone.settings().allowTrapdoors.value) {
+            return true;
+        }
+        for (BetterBlockPos pos : positions) {
+            BlockState bs = BlockStateInterface.get(ctx, pos);
+            if (isHandOpenableTrapdoor(bs.getBlock()) && !bs.getValue(TrapDoorBlock.OPEN)) {
+                Optional<Rotation> rot = RotationUtils.reachable(ctx, pos);
+                if (rot.isPresent()) {
+                    state.setTarget(new MovementState.MovementTarget(rot.get(), true))
+                            .setInput(Input.CLICK_RIGHT, true);
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    static boolean openFenceGates(IPlayerContext ctx, MovementState state, BetterBlockPos... positions) {
+        for (BetterBlockPos pos : positions) {
+            BlockState bs = BlockStateInterface.get(ctx, pos);
+            if (bs.getBlock() instanceof FenceGateBlock && !bs.getValue(FenceGateBlock.OPEN)) {
+                Optional<Rotation> rot = RotationUtils.reachable(ctx, pos);
+                if (rot.isPresent()) {
+                    state.setTarget(new MovementState.MovementTarget(rot.get(), true))
+                            .setInput(Input.CLICK_RIGHT, true);
+                    return false;
+                }
             }
         }
         return true;

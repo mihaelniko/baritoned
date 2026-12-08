@@ -32,6 +32,14 @@ public interface ActionCosts {
     double WALK_ONE_OVER_SOUL_SAND_COST = WALK_ONE_BLOCK_COST * 2; // 0.4 in BlockSoulSand but effectively about half
     double LADDER_UP_ONE_COST = 20 / 2.35; // 8.511
     double LADDER_DOWN_ONE_COST = 20 / 3.0; // 6.667
+    /**
+     * Upward soul-sand bubble column lift cost. Strictly >= JUMP_ONE_BLOCK_COST (3.1634) so GoalYLevel remains admissible.
+     */
+    double BUBBLE_COLUMN_UP_COST = 3.2;
+    /**
+     * Downward magma bubble column descent cost. Strictly >= FALL_N_BLOCKS_COST[2] / 2 (3.394) so GoalYLevel remains admissible.
+     */
+    double BUBBLE_COLUMN_DOWN_COST = 3.4;
     double SNEAK_ONE_BLOCK_COST = 20 / 1.3; // 15.385
     double SPRINT_ONE_BLOCK_COST = 20 / 5.612; // 3.564
     double SPRINT_MULTIPLIER = SPRINT_ONE_BLOCK_COST / WALK_ONE_BLOCK_COST; // 0.769

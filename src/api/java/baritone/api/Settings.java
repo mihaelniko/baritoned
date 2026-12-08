@@ -1694,6 +1694,29 @@ public final class Settings {
     public final Setting<Boolean> batchOverlayRendering = new Setting<>(true);
 
     /**
+     * Read Minecraft 26.3 entity attributes (step height, gravity, safe fall distance, movement speed,
+     * reach, block break speed, submerged mining speed, oxygen bonus) into CalculationContext and ToolSet.
+     */
+    public final Setting<Boolean> useEntityAttributes = new Setting<>(true);
+
+    /**
+     * Allow walking across closed top-half trapdoors, passing through open trapdoors, and toggling
+     * hand-openable (wood/copper) trapdoor hatches on ladder shafts and vertical transitions.
+     */
+    public final Setting<Boolean> allowTrapdoors = new Setting<>(true);
+
+    /**
+     * Allow walking across, climbing up, and sneak-descending through Scaffolding blocks.
+     */
+    public final Setting<Boolean> allowScaffolding = new Setting<>(true);
+
+    /**
+     * Allow riding upward soul-sand bubble columns, falling safely into upward bubble columns,
+     * and descending downward magma bubble columns.
+     */
+    public final Setting<Boolean> allowBubbleColumns = new Setting<>(true);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

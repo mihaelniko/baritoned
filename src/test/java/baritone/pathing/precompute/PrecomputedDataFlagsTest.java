@@ -107,7 +107,18 @@ public class PrecomputedDataFlagsTest {
                     Blocks.LARGE_FERN.defaultBlockState(),
                     Blocks.ICE.defaultBlockState(),
                     Blocks.INFESTED_STONE.defaultBlockState(),
-                    Blocks.GLASS.defaultBlockState()
+                    Blocks.GLASS.defaultBlockState(),
+                    Blocks.OAK_TRAPDOOR.defaultBlockState(),
+                    Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.OPEN, true),
+                    Blocks.OAK_TRAPDOOR.defaultBlockState().setValue(TrapDoorBlock.HALF, net.minecraft.world.level.block.state.properties.Half.TOP),
+                    Blocks.COPPER_TRAPDOOR.asList().get(0).defaultBlockState(),
+                    Blocks.IRON_TRAPDOOR.defaultBlockState(),
+                    Blocks.SCAFFOLDING.defaultBlockState(),
+                    Blocks.BUBBLE_COLUMN.defaultBlockState().setValue(BubbleColumnBlock.DRAG_DOWN, false),
+                    Blocks.BUBBLE_COLUMN.defaultBlockState().setValue(BubbleColumnBlock.DRAG_DOWN, true),
+                    Blocks.OAK_FENCE_GATE.defaultBlockState(),
+                    Blocks.TWISTING_VINES.defaultBlockState(),
+                    Blocks.WEEPING_VINES.defaultBlockState()
             );
 
             for (BlockState state : states) {
@@ -156,6 +167,17 @@ public class PrecomputedDataFlagsTest {
                 boolean expectedFrostTarget = state == FrostedIceBlock.meltsInto() && state.getValue(LiquidBlock.LEVEL) == 0;
                 assertEquals("IS_FROST_WALKER_TARGET for " + label, expectedFrostTarget, (f & IS_FROST_WALKER_TARGET_MASK) != 0);
                 assertEquals("IS_DOOR for " + label, block instanceof DoorBlock, (f & IS_DOOR_MASK) != 0);
+                assertEquals("IS_TRAPDOOR for " + label, block instanceof TrapDoorBlock, (f & IS_TRAPDOOR_MASK) != 0);
+                assertEquals("IS_HAND_OPENABLE_TRAPDOOR for " + label, MovementHelper.isHandOpenableTrapdoor(block), (f & IS_HAND_OPENABLE_TRAPDOOR_MASK) != 0);
+                assertEquals("IS_TRAPDOOR_OPEN for " + label, block instanceof TrapDoorBlock && state.getValue(TrapDoorBlock.OPEN), (f & IS_TRAPDOOR_OPEN_MASK) != 0);
+                assertEquals("IS_TRAPDOOR_TOP for " + label, block instanceof TrapDoorBlock && state.getValue(TrapDoorBlock.HALF) == net.minecraft.world.level.block.state.properties.Half.TOP, (f & IS_TRAPDOOR_TOP_MASK) != 0);
+                assertEquals("IS_SCAFFOLDING for " + label, block == Blocks.SCAFFOLDING, (f & IS_SCAFFOLDING_MASK) != 0);
+                assertEquals("IS_BUBBLE_COLUMN_UP for " + label, MovementHelper.isUpwardBubbleColumn(state), (f & IS_BUBBLE_COLUMN_UP_MASK) != 0);
+                assertEquals("IS_BUBBLE_COLUMN_DOWN for " + label, MovementHelper.isDownwardBubbleColumn(state), (f & IS_BUBBLE_COLUMN_DOWN_MASK) != 0);
+                assertEquals("IS_FENCE_GATE for " + label, block instanceof FenceGateBlock, (f & IS_FENCE_GATE_MASK) != 0);
+                assertEquals("IS_WATER_SOURCE for " + label,
+                        state.getFluidState().getType() instanceof net.minecraft.world.level.material.WaterFluid && state.getFluidState().isSource(),
+                        (f & IS_WATER_SOURCE_MASK) != 0);
             }
         } finally {
             Baritone.settings().allowWalkOnMagmaBlocks.value = prevMagma;

@@ -115,32 +115,40 @@ public class MovementAscend extends Movement {
         if (MovementHelper.isClimbable(srcDown.getBlock())) {
             return COST_INF;
         }
-        // we can jump from soul sand, but not from a bottom slab
+        // we can jump from soul sand, but not from a bottom slab (unless STEP_HEIGHT >= 1.0)
         boolean jumpingFromBottomSlab = MovementHelper.isBottomSlab(srcDown);
         boolean jumpingToBottomSlab = MovementHelper.isBottomSlab(toPlace);
-        if (jumpingFromBottomSlab && !jumpingToBottomSlab) {
+        if (jumpingFromBottomSlab && !jumpingToBottomSlab && !context.canStepFullBlock) {
             return COST_INF;// the only thing we can ascend onto from a bottom slab is another bottom slab
         }
         double walk;
-        if (jumpingToBottomSlab) {
+        if (context.canStepFullBlock) {
+            if (toPlace.is(Blocks.SOUL_SAND)) {
+                walk = context.soulSandWalkCost;
+            } else if (toPlace.is(Blocks.MAGMA_BLOCK)) {
+                walk = context.frostWalker == 0 ? context.sneakOneBlockCost : context.walkOneBlockCost;
+            } else {
+                walk = context.walkOneBlockCost;
+            }
+        } else if (jumpingToBottomSlab) {
             if (jumpingFromBottomSlab) {
-                walk = Math.max(JUMP_ONE_BLOCK_COST, WALK_ONE_BLOCK_COST); // we hit space immediately on entering this action
+                walk = Math.max(JUMP_ONE_BLOCK_COST, context.walkOneBlockCost); // we hit space immediately on entering this action
                 walk += context.jumpPenalty;
             } else {
-                walk = WALK_ONE_BLOCK_COST; // we don't hit space we just walk into the slab
+                walk = context.walkOneBlockCost; // we don't hit space we just walk into the slab
             }
         } else {
             // jumpingFromBottomSlab must be false
             if (toPlace.is(Blocks.SOUL_SAND)) {
-                walk = WALK_ONE_OVER_SOUL_SAND_COST;
+                walk = context.soulSandWalkCost;
             } else if (toPlace.is(Blocks.MAGMA_BLOCK)) {
                 if (context.frostWalker == 0) {
-                    walk = SNEAK_ONE_BLOCK_COST;
+                    walk = context.sneakOneBlockCost;
                 } else {
-                    walk = WALK_ONE_BLOCK_COST;
+                    walk = context.walkOneBlockCost;
                 }
             } else {
-                walk = Math.max(JUMP_ONE_BLOCK_COST, WALK_ONE_BLOCK_COST);
+                walk = Math.max(JUMP_ONE_BLOCK_COST, context.walkOneBlockCost);
             }
             walk += context.jumpPenalty;
         }
@@ -180,6 +188,9 @@ public class MovementAscend extends Movement {
         if (!MovementHelper.openDoors(ctx, state, src.above(), dest)) {
             return state;
         }
+        if (!MovementHelper.openFenceGates(ctx, state, src.above(), dest, dest.above())) {
+            return state;
+        }
 
         BlockState jumpingOnto = BlockStateInterface.get(ctx, positionToPlace);
         if (!MovementHelper.canWalkOn(ctx, positionToPlace, jumpingOnto)) {
@@ -205,8 +216,10 @@ public class MovementAscend extends Movement {
             return state; // don't jump while walking from a non double slab into a bottom slab
         }
 
-        if (Baritone.settings().assumeStep.value || ctx.playerFeet().equals(src.above())) {
-            // no need to hit space if we're already jumping
+        if (Baritone.settings().assumeStep.value
+                || (Baritone.settings().useEntityAttributes.value && ctx.player().maxUpStep() >= 1.0F)
+                || ctx.playerFeet().equals(src.above())) {
+            // no need to hit space if we can step up or we're already jumping
             return state;
         }
 

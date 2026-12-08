@@ -149,15 +149,15 @@ public class MovementDiagonal extends Movement {
         if (isBlockingDoor(startState, x, z, destX, destZ) || isBlockingDoor(ascend ? destIntoUpper : destInto, destX, destZ, x, z)) {
             return; // Easier to just traverse instead
         }
-        double multiplier = WALK_ONE_BLOCK_COST;
+        double multiplier = context.walkOneBlockCost;
         // For either possible soul sand, that affects half of our walking
         if (destWalkOn.is(Blocks.SOUL_SAND)) {
-            multiplier += (WALK_ONE_OVER_SOUL_SAND_COST - WALK_ONE_BLOCK_COST) / 2;
+            multiplier += (context.soulSandWalkCost - context.walkOneBlockCost) / 2;
         } else if (context.allowWalkOnMagmaBlocks && destWalkOn.is(Blocks.MAGMA_BLOCK)) {
             if (context.frostWalker == 0) {
                 sneaking = true;
             }
-            multiplier += sneaking ? (SNEAK_ONE_BLOCK_COST - WALK_ONE_BLOCK_COST) / 2 : 0;
+            multiplier += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
         } else if (frostWalker) {
             // frostwalker lets us walk on water without the penalty
         } else if (destWalkOn.getBlock() == Blocks.WATER) {
@@ -168,12 +168,12 @@ public class MovementDiagonal extends Movement {
             return;
         }
         if (fromDownBlock == Blocks.SOUL_SAND) {
-            multiplier += (WALK_ONE_OVER_SOUL_SAND_COST - WALK_ONE_BLOCK_COST) / 2;
+            multiplier += (context.soulSandWalkCost - context.walkOneBlockCost) / 2;
         } else if (context.allowWalkOnMagmaBlocks && fromDownBlock.equals(Blocks.MAGMA_BLOCK)) {
             if (context.frostWalker == 0) {
                 sneaking = true;
             }
-            multiplier += sneaking ? (SNEAK_ONE_BLOCK_COST - WALK_ONE_BLOCK_COST) / 2 : 0;
+            multiplier += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
         }
         BlockState cuttingOver1 = context.get(x, y - 1, destZ);
         if ((!context.allowWalkOnMagmaBlocks && cuttingOver1.is(Blocks.MAGMA_BLOCK)) || MovementHelper.isLava(cuttingOver1)) {
@@ -215,7 +215,7 @@ public class MovementDiagonal extends Movement {
                     || (!BTop && BMid && BLow)) { // head bonk B
                 return;
             }
-            res.cost = multiplier * SQRT_2 + JUMP_ONE_BLOCK_COST + context.jumpPenalty;
+            res.cost = multiplier * SQRT_2 + (context.canStepFullBlock ? 0.0 : JUMP_ONE_BLOCK_COST + context.jumpPenalty);
             res.x = destX;
             res.z = destZ;
             res.y = y + 1;
@@ -264,12 +264,12 @@ public class MovementDiagonal extends Movement {
                 // If we aren't edging around anything, and we aren't in water
                 // We can sprint =D
                 // Don't check for soul sand, since we can sprint on that too
-                multiplier *= SPRINT_MULTIPLIER;
+                multiplier *= context.sprintMultiplier;
             }
         }
         res.cost = multiplier * SQRT_2;
         if (descend) {
-            res.cost += Math.max(FALL_N_BLOCKS_COST[1], CENTER_AFTER_FALL_COST);
+            res.cost += Math.max(context.fallCost(1), context.centerAfterFallCost);
             res.y = y - 1;
         } else {
             res.y = y;
@@ -304,7 +304,15 @@ public class MovementDiagonal extends Movement {
             return state;
         }
 
-        if (dest.y > src.y && ctx.player().position().y < src.y + 0.1 && ctx.player().horizontalCollision) {
+        if (!MovementHelper.openFenceGates(ctx, state,
+                new BetterBlockPos(src.x, src.y, dest.z),
+                new BetterBlockPos(dest.x, src.y, src.z),
+                dest, dest.above())) {
+            return state;
+        }
+
+        if (dest.y > src.y && ctx.player().position().y < src.y + 0.1 && ctx.player().horizontalCollision
+                && !(Baritone.settings().assumeStep.value || (Baritone.settings().useEntityAttributes.value && ctx.player().maxUpStep() >= 1.0F))) {
             state.setInput(Input.JUMP, true);
         }
         if (sprint()) {

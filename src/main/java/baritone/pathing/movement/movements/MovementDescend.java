@@ -116,7 +116,8 @@ public class MovementDescend extends Movement {
             return;
         }
 
-        if (destDown.getBlock() == Blocks.LADDER || destDown.getBlock() == Blocks.VINE) {
+        Block destDownBlock = destDown.getBlock();
+        if (MovementHelper.isClimbable(destDownBlock) || (context.allowScaffolding && destDownBlock == Blocks.SCAFFOLDING)) {
             return;
         }
         if (MovementHelper.canUseFrostWalker(context, destDown)) { // no need to check assumeWalkOnWater
@@ -124,12 +125,12 @@ public class MovementDescend extends Movement {
         }
 
         // we walk half the block plus 0.3 to get to the edge, then we walk the other 0.2 while simultaneously falling (math.max because of how it's in parallel)
-        double walk = WALK_OFF_BLOCK_COST;
+        double walk = context.walkOffBlockCost;
         if (fromDown == Blocks.SOUL_SAND) {
             // use this ratio to apply the soul sand speed penalty to our 0.8 block distance
-            walk *= WALK_ONE_OVER_SOUL_SAND_COST / WALK_ONE_BLOCK_COST;
+            walk *= context.soulSandWalkCost / context.walkOneBlockCost;
         }
-        totalCost += walk + Math.max(FALL_N_BLOCKS_COST[1], CENTER_AFTER_FALL_COST);
+        totalCost += walk + Math.max(context.fallCost(1), context.centerAfterFallCost);
         res.x = destX;
         res.y = y - 1;
         res.z = destZ;
@@ -158,7 +159,15 @@ public class MovementDescend extends Movement {
             boolean reachedMinimum = fallHeight >= context.minFallHeight;
             BlockState ontoBlock = context.get(destX, newY, destZ);
             int unprotectedFallHeight = fallHeight - (y - effectiveStartHeight); // equal to fallHeight - y + effectiveFallHeight, which is equal to -newY + effectiveFallHeight, which is equal to effectiveFallHeight - newY
-            double tentativeCost = WALK_OFF_BLOCK_COST + FALL_N_BLOCKS_COST[unprotectedFallHeight] + frontBreak + costSoFar;
+            double tentativeCost = context.walkOffBlockCost + context.fallCost(unprotectedFallHeight) + frontBreak + costSoFar;
+            if (reachedMinimum && context.allowBubbleColumns && MovementHelper.isUpwardBubbleColumn(ontoBlock)) {
+                // Upward bubble column resets fall distance on contact (Entity.handleOnInsideBubbleColumn)
+                res.x = destX;
+                res.y = newY;
+                res.z = destZ;
+                res.cost = tentativeCost;
+                return false;
+            }
             if (reachedMinimum && MovementHelper.isWater(ontoBlock) && !MovementHelper.isWaterloggedSolidTop(ontoBlock)) {
                 if (!MovementHelper.canWalkThrough(context, destX, newY, destZ, ontoBlock)) {
                     return false;
@@ -191,7 +200,7 @@ public class MovementDescend extends Movement {
             if (unprotectedFallHeight <= 11 && MovementHelper.isClimbable(ontoBlock.getBlock())) {
                 // if fall height is greater than or equal to 11, we don't actually grab on to vines or ladders. the more you know
                 // this effectively "resets" our falling speed
-                costSoFar += FALL_N_BLOCKS_COST[unprotectedFallHeight - 1];// we fall until the top of this block (not including this block)
+                costSoFar += context.fallCost(unprotectedFallHeight - 1);// we fall until the top of this block (not including this block)
                 costSoFar += LADDER_DOWN_ONE_COST;
                 effectiveStartHeight = newY;
                 continue;
@@ -244,7 +253,9 @@ public class MovementDescend extends Movement {
             }*/
         }
 
-        if (!MovementHelper.openDoors(ctx, state, src, dest.above())) {
+        if (!MovementHelper.openDoors(ctx, state, src, dest.above())
+                || !MovementHelper.openDoors(ctx, state, src.below(), dest)
+                || !MovementHelper.openFenceGates(ctx, state, src, dest, dest.above())) {
             return state;
         }
 
