@@ -71,14 +71,20 @@ public class MovementState {
          * {@code true} if we're trying to place or break blocks, {@code false} if we're trying to look at the movement location
          */
         private boolean forceRotations;
+        private boolean urgent;
 
         public MovementTarget() {
-            this(null, false);
+            this(null, false, false);
         }
 
         public MovementTarget(Rotation rotation, boolean forceRotations) {
+            this(rotation, forceRotations, false);
+        }
+
+        public MovementTarget(Rotation rotation, boolean forceRotations, boolean urgent) {
             this.rotation = rotation;
             this.forceRotations = forceRotations;
+            this.urgent = urgent;
         }
 
         public final Optional<Rotation> getRotation() {
@@ -87,6 +93,10 @@ public class MovementState {
 
         public boolean hasToForceRotations() {
             return this.forceRotations;
+        }
+
+        public boolean isUrgent() {
+            return this.urgent;
         }
     }
 }

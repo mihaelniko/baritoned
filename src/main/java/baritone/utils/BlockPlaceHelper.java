@@ -19,6 +19,7 @@ package baritone.utils;
 
 import baritone.Baritone;
 import baritone.api.utils.IPlayerContext;
+import baritone.api.utils.Rotation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.component.SwingAnimation;
@@ -55,7 +56,20 @@ public class BlockPlaceHelper {
                 return;
             }
             if (!ctx.player().getItemInHand(hand).isEmpty()) {
-                InteractionResult useResult = ctx.playerController().processRightClick(ctx.player(), ctx.world(), hand);
+                // BucketItem.use() and similar items raycast directly from player.getYRot()/getXRot();
+                // apply Baritone's effective rotation temporarily so silent-rotation (blockFreeLook) MLG & pickup work.
+                float savedYaw = ctx.player().getYRot();
+                float savedPitch = ctx.player().getXRot();
+                Rotation effective = ctx.playerRotations();
+                InteractionResult useResult;
+                try {
+                    ctx.player().setYRot(effective.getYaw());
+                    ctx.player().setXRot(effective.getPitch());
+                    useResult = ctx.playerController().processRightClick(ctx.player(), ctx.world(), hand);
+                } finally {
+                    ctx.player().setYRot(savedYaw);
+                    ctx.player().setXRot(savedPitch);
+                }
                 if (useResult.consumesAction()) {
                     rightClickTimer = Baritone.settings().rightClickSpeed.value - BASE_PLACE_DELAY;
                     if (useResult instanceof InteractionResult.Success success && success.swingSource() == InteractionResult.SwingSource.PREDICTED) {

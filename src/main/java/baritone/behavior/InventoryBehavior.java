@@ -20,6 +20,7 @@ package baritone.behavior;
 import baritone.Baritone;
 import baritone.api.event.events.TickEvent;
 import baritone.api.utils.Helper;
+import baritone.pathing.movement.MlgHelper;
 import baritone.utils.ToolSet;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Direction;
@@ -97,6 +98,14 @@ public final class InventoryBehavior extends Behavior implements Helper {
         for (int i = 1; i < 8; i++) {
             if (ctx.player().getInventory().getNonEquipmentItems().get(i).isEmpty() && !disallowedHotbar.test(i)) {
                 candidates.add(i);
+            }
+        }
+        if (candidates.isEmpty()) {
+            for (int i = 1; i < 8; i++) {
+                ItemStack stack = ctx.player().getInventory().getNonEquipmentItems().get(i);
+                if (!disallowedHotbar.test(i) && !MlgHelper.isMlgItem(stack)) {
+                    candidates.add(i);
+                }
             }
         }
         if (candidates.isEmpty()) {
@@ -228,7 +237,9 @@ public final class InventoryBehavior extends Behavior implements Helper {
             for (int i = 9; i < 36; i++) {
                 if (desired.test(inv.get(i))) {
                     if (select) {
-                        requestSwapWithHotBar(i, 7);
+                        if (!requestSwapWithHotBar(i, 7)) {
+                            return false;
+                        }
                         p.getInventory().setSelectedSlot(7);
                     }
                     return true;

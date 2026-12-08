@@ -23,6 +23,7 @@ import baritone.api.behavior.ILookBehavior;
 import baritone.api.behavior.look.IAimProcessor;
 import baritone.api.behavior.look.ITickableAimProcessor;
 import baritone.api.event.events.*;
+import baritone.api.event.events.type.EventState;
 import baritone.api.utils.IPlayerContext;
 import baritone.api.utils.Rotation;
 import baritone.behavior.look.ForkableRandom;
@@ -52,6 +53,8 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     private Rotation prevRotation;
 
     private final AimProcessor processor;
+    private final SlewRateController slewController;
+    private Rotation resolvedTickRotation;
 
     private final Deque<Float> smoothYawBuffer;
     private final Deque<Float> smoothPitchBuffer;
@@ -59,13 +62,46 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     public LookBehavior(Baritone baritone) {
         super(baritone);
         this.processor = new AimProcessor(baritone.getPlayerContext());
+        this.slewController = new SlewRateController();
         this.smoothYawBuffer = new ArrayDeque<>();
         this.smoothPitchBuffer = new ArrayDeque<>();
     }
 
     @Override
     public void updateTarget(Rotation rotation, boolean blockInteract) {
-        this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract));
+        updateTarget(rotation, blockInteract, false);
+    }
+
+    @Override
+    public void updateTarget(Rotation rotation, boolean blockInteract, boolean urgent) {
+        this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract), urgent);
+        this.resolvedTickRotation = null;
+    }
+
+    private Rotation resolveTargetRotation() {
+        if (this.resolvedTickRotation != null) {
+            return this.resolvedTickRotation;
+        }
+        Rotation desired = this.target.rotation;
+        Settings settings = Baritone.settings();
+        if (settings.slewRateAiming.value) {
+            if (this.target.urgent && settings.slewUrgentBypass.value) {
+                this.slewController.reset();
+            } else {
+                Rotation current = ctx.playerRotations();
+                desired = this.slewController.step(
+                        current,
+                        desired,
+                        settings.slewMaxYawDegPerTick.value,
+                        settings.slewMaxPitchDegPerTick.value,
+                        settings.slewMaxAccelDegPerTickSq.value
+                );
+            }
+        } else {
+            this.slewController.reset();
+        }
+        this.resolvedTickRotation = this.processor.peekRotation(desired);
+        return this.resolvedTickRotation;
     }
 
     @Override
@@ -84,6 +120,12 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     public void onPlayerUpdate(PlayerUpdateEvent event) {
 
         if (this.target == null) {
+            if (event.getState() == EventState.POST) {
+                this.slewController.reset();
+                this.smoothYawBuffer.clear();
+                this.smoothPitchBuffer.clear();
+                this.resolvedTickRotation = null;
+            }
             return;
         }
 
@@ -95,7 +137,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                 }
 
                 this.prevRotation = new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
-                final Rotation actual = this.processor.peekRotation(this.target.rotation);
+                final Rotation actual = resolveTargetRotation();
                 ctx.player().setYRot(actual.getYaw());
                 ctx.player().setXRot(actual.getPitch());
                 break;
@@ -103,12 +145,14 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
             case POST: {
                 // Reset the player's rotations back to their original values
                 if (this.prevRotation != null) {
-                    this.smoothYawBuffer.addLast(this.target.rotation.getYaw());
-                    while (this.smoothYawBuffer.size() > Baritone.settings().smoothLookTicks.value) {
+                    int maxSmoothTicks = Math.max(1, Baritone.settings().smoothLookTicks.value);
+                    Rotation emitted = this.resolvedTickRotation != null ? this.resolvedTickRotation : this.target.rotation;
+                    this.smoothYawBuffer.addLast(emitted.getYaw());
+                    while (this.smoothYawBuffer.size() > maxSmoothTicks) {
                         this.smoothYawBuffer.removeFirst();
                     }
-                    this.smoothPitchBuffer.addLast(this.target.rotation.getPitch());
-                    while (this.smoothPitchBuffer.size() > Baritone.settings().smoothLookTicks.value) {
+                    this.smoothPitchBuffer.addLast(emitted.getPitch());
+                    while (this.smoothPitchBuffer.size() > maxSmoothTicks) {
                         this.smoothPitchBuffer.removeFirst();
                     }
                     if (this.target.mode == Target.Mode.SERVER) {
@@ -120,12 +164,11 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                             ctx.player().setXRot(averagePitch(this.smoothPitchBuffer, this.prevRotation.getPitch()));
                         }
                     }
-                    //ctx.player().xRotO = prevRotation.getPitch();
-                    //ctx.player().yRotO = prevRotation.getYaw();
                     this.prevRotation = null;
                 }
                 // The target is done being used for this game tick, so it can be invalidated
                 this.target = null;
+                this.resolvedTickRotation = null;
                 break;
             }
             default:
@@ -135,7 +178,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
     @Override
     public void onSendPacket(PacketEvent event) {
-        if (!(event.getPacket() instanceof ServerboundMovePlayerPacket)) {
+        if (event.getState() != EventState.POST || !(event.getPacket() instanceof ServerboundMovePlayerPacket)) {
             return;
         }
 
@@ -149,27 +192,38 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     public void onWorldEvent(WorldEvent event) {
         this.serverRotation = null;
         this.target = null;
+        this.resolvedTickRotation = null;
+        this.slewController.reset();
+        this.smoothYawBuffer.clear();
+        this.smoothPitchBuffer.clear();
     }
 
     public void pig() {
-        if (this.target != null) {
-            final Rotation actual = this.processor.peekRotation(this.target.rotation);
+        if (this.target != null && this.target.mode != Target.Mode.NONE) {
+            final Rotation actual = resolveTargetRotation();
             ctx.player().setYRot(actual.getYaw());
         }
     }
 
     public Optional<Rotation> getEffectiveRotation() {
-        if (Baritone.settings().freeLook.value) {
+        if (shouldUseServerRotation(
+                Baritone.settings().freeLook.value,
+                Baritone.settings().elytraFreeLook.value,
+                ctx.player() != null && ctx.player().isFallFlying())) {
             return Optional.ofNullable(this.serverRotation);
         }
         // If freeLook isn't on, just defer to the player's actual rotations
         return Optional.empty();
     }
 
+    static boolean shouldUseServerRotation(boolean freeLook, boolean elytraFreeLook, boolean isFallFlying) {
+        return freeLook || (isFallFlying && elytraFreeLook);
+    }
+
     @Override
     public void onPlayerRotationMove(RotationMoveEvent event) {
         if (this.target != null) {
-            final Rotation actual = this.processor.peekRotation(this.target.rotation);
+            final Rotation actual = resolveTargetRotation();
             event.setYaw(actual.getYaw());
             event.setPitch(actual.getPitch());
         }
@@ -348,10 +402,12 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
         public final Rotation rotation;
         public final Mode mode;
+        public final boolean urgent;
 
-        public Target(Rotation rotation, Mode mode) {
+        public Target(Rotation rotation, Mode mode, boolean urgent) {
             this.rotation = rotation;
             this.mode = mode;
+            this.urgent = urgent;
         }
 
         enum Mode {

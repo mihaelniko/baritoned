@@ -20,6 +20,7 @@ package baritone.pathing.calc;
 import baritone.Baritone;
 import baritone.api.utils.BetterBlockPos;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MlgStrategy;
 import baritone.pathing.movement.PlayerAttributesSnapshot;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.ToolSet;
@@ -153,6 +154,11 @@ final class InMemoryTestWorld {
                 true, true, true, 0, attributes.waterMovementEfficiency, attributes);
     }
 
+    TestCalculationContext createContext(PlayerAttributesSnapshot attributes, MlgStrategy mlgStrategy) {
+        return new TestCalculationContext(toBsi(), fakeToolSet(),
+                true, mlgStrategy == MlgStrategy.WATER_BUCKET, true, 0, attributes.waterMovementEfficiency, attributes, mlgStrategy);
+    }
+
     TestCalculationContext createContext() {
         return createContext(true, true, true, 0, 0.0f);
     }
@@ -164,6 +170,10 @@ final class InMemoryTestWorld {
 
         TestCalculationContext(BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeed, PlayerAttributesSnapshot attributes) {
             super(null, true, null, null, bsi, toolSet, hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed, attributes);
+        }
+
+        TestCalculationContext(BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeed, PlayerAttributesSnapshot attributes, MlgStrategy mlgStrategy) {
+            super(null, true, null, null, bsi, toolSet, hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed, attributes, mlgStrategy);
         }
     }
 }

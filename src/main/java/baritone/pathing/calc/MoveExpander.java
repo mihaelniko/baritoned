@@ -19,6 +19,7 @@ package baritone.pathing.calc;
 
 import baritone.api.pathing.movement.ActionCosts;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MlgHelper;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
@@ -992,14 +993,19 @@ public final class MoveExpander {
                 }
                 return;
             }
-            if (reachedMinimum && context.hasWaterBucket && unprotectedFallHeight <= context.maxFallHeightBucket + 1
-                    && !ontoBlock.hasProperty(BlockStateProperties.WATERLOGGED)
-                    && !(ontoBlock.getBlock() instanceof SimpleWaterloggedBlock)) {
-                double bucketCost = tentativeCost + context.placeBucketCost();
-                if (bucketCost < COST_INF) {
-                    consumer.accept(destX, newY + 1, destZ, bucketCost, moveOrd, outDir);
+            if (reachedMinimum
+                    && context.bestMlgStrategy != null
+                    && context.worldBorder.canPlaceAt(destX, destZ)
+                    && !context.isPossiblyProtected(destX, newY + 1, destZ)) {
+                BlockState placeIn = bsi.getFast(destX, newY + 1, destZ, bsiKeys, bsiVals);
+                if (pre.isReplaceable(bsi, destX, newY + 1, destZ, placeIn, pre.flags(placeIn))
+                        && MlgHelper.canUseOnLanding(context.bestMlgStrategy, ontoBlock, unprotectedFallHeight, context.maxFallHeightBucket, context.maxFallHeightHayBale)) {
+                    double bucketCost = tentativeCost + context.placeBucketCost();
+                    if (bucketCost < COST_INF) {
+                        consumer.accept(destX, newY + 1, destZ, bucketCost, moveOrd, outDir);
+                    }
+                    return;
                 }
-                return;
             }
             return;
         }

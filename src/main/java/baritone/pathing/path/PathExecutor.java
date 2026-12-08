@@ -667,6 +667,9 @@ public class PathExecutor implements IPathExecutor, Helper {
         if (dir.getY() < -3) {
             return null;
         }
+        if (movement.willPlaceMlg()) {
+            return null; // never skip past an MLG placement fall
+        }
         if (!movement.toBreakCached.isEmpty()) {
             return null; // it's breaking
         }

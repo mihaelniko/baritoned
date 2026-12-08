@@ -17,6 +17,7 @@
 
 package baritone.pathing.movement.movements;
 
+import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.BetterBlockPos;
@@ -26,22 +27,22 @@ import baritone.api.utils.VecUtils;
 import baritone.api.utils.input.Input;
 import baritone.behavior.PathingBehavior;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MlgHelper;
+import baritone.pathing.movement.MlgStrategy;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.pathing.movement.MovementState.MovementTarget;
+import baritone.pathing.movement.PlayerAttributesSnapshot;
 import baritone.utils.pathing.MutableMoveResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
-import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.Block;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.WaterFluid;
 import net.minecraft.world.phys.Vec3;
 
@@ -51,28 +52,19 @@ import java.util.Set;
 
 public class MovementFall extends Movement {
 
-    private static ItemStack stackBucketWater;
-    private static ItemStack stackBucketEmpty;
-
-    private Boolean willPlaceBucketCached;
+    private Boolean willPlaceMlgCached;
     private BlockState lastDestStateChecked;
-
-    private static ItemStack getStackBucketWater() {
-        if (stackBucketWater == null) {
-            stackBucketWater = new ItemStack(Items.WATER_BUCKET);
-        }
-        return stackBucketWater;
-    }
-
-    private static ItemStack getStackBucketEmpty() {
-        if (stackBucketEmpty == null) {
-            stackBucketEmpty = new ItemStack(Items.BUCKET);
-        }
-        return stackBucketEmpty;
-    }
+    private boolean placedMlg;
+    private MlgStrategy placedStrategy;
 
     public MovementFall(IBaritone baritone, BetterBlockPos src, BetterBlockPos dest) {
         super(baritone, src, dest, MovementFall.buildPositionsToBreak(src, dest));
+    }
+
+    @Override
+    protected boolean managesOwnWaterPhysics() {
+        // Prevent Movement.update() from swimming / jumping while scooping back up a placed MLG bucket
+        return placedMlg && placedStrategy != null && placedStrategy.bucketPickup;
     }
 
     @Override
@@ -98,18 +90,25 @@ public class MovementFall extends Movement {
     @Override
     public void reset() {
         super.reset();
-        willPlaceBucketCached = null;
+        willPlaceMlgCached = null;
         lastDestStateChecked = null;
+        placedMlg = false;
+        placedStrategy = null;
     }
 
-    private boolean willPlaceBucket(BlockState destState) {
-        if (willPlaceBucketCached != null && destState == lastDestStateChecked) {
-            return willPlaceBucketCached;
+    public boolean willPlaceMlg() {
+        BlockState destState = ctx.world().getBlockState(dest);
+        return willPlaceMlg(destState);
+    }
+
+    private boolean willPlaceMlg(BlockState destState) {
+        if (willPlaceMlgCached != null && destState == lastDestStateChecked) {
+            return willPlaceMlgCached;
         }
         CalculationContext context = ((PathingBehavior) baritone.getPathingBehavior()).secretInternalGetCalculationContext();
         MutableMoveResult result = new MutableMoveResult();
         boolean willPlace = MovementDescend.dynamicFallCost(context, src.x, src.y, src.z, dest.x, dest.z, 0, context.get(dest.x, src.y - 2, dest.z), result);
-        willPlaceBucketCached = willPlace;
+        willPlaceMlgCached = willPlace;
         lastDestStateChecked = destState;
         return willPlace;
     }
@@ -124,60 +123,150 @@ public class MovementFall extends Movement {
         BlockPos playerFeet = ctx.playerFeet();
         Rotation toDest = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations());
         Rotation targetRotation = null;
+        boolean urgentRotation = false;
         BlockState destState = ctx.world().getBlockState(dest);
-        Block destBlock = destState.getBlock();
+        BlockState belowState = ctx.world().getBlockState(dest.below());
 
-        if (ctx.world().getBlockState(dest.below()).is(Blocks.MAGMA_BLOCK)  && !MovementHelper.hasFrostWalker(ctx) && MovementHelper.steppingOnBlocks(ctx).stream().allMatch(block -> MovementHelper.canWalkThrough(ctx, block))) {
+        if (belowState.is(Blocks.MAGMA_BLOCK) && !MovementHelper.hasFrostWalker(ctx)
+                && MovementHelper.steppingOnBlocks(ctx).stream().allMatch(block -> MovementHelper.canWalkThrough(ctx, block))) {
             state.setInput(Input.SNEAK, true);
         }
 
-        boolean isWater = destState.getFluidState().getType() instanceof WaterFluid;
-        if (!isWater && willPlaceBucket(destState) && !playerFeet.equals(dest)) {
-            if (!Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketWater())) || ctx.world().dimension() == Level.NETHER) {
+        FluidState destFluid = destState.getFluidState();
+        boolean isSourceWater = destFluid.getType() instanceof WaterFluid && destFluid.isSource();
+        boolean isAnyWater = destFluid.getType() instanceof WaterFluid;
+        boolean isPowderSnow = destState.is(Blocks.POWDER_SNOW);
+        boolean isMlgBlockPresent = isSourceWater || isPowderSnow
+                || destState.is(Blocks.SLIME_BLOCK)
+                || destState.is(Blocks.COBWEB)
+                || destState.is(Blocks.TWISTING_VINES)
+                || destState.is(Blocks.SCAFFOLDING)
+                || destState.is(Blocks.HAY_BLOCK);
+
+        MlgStrategy activeStrategy = placedStrategy;
+        boolean needMlg = willPlaceMlg(destState);
+
+        if (!isMlgBlockPresent && needMlg && !playerFeet.equals(dest)) {
+            int fallHeight = (src.y - dest.y) + 1;
+            boolean waterEvaporates = PlayerAttributesSnapshot.doesWaterEvaporate(ctx.world());
+            MlgHelper.MlgSlot mlgSlot = MlgHelper.findBestAvailableSlot(
+                    ctx.player(),
+                    belowState,
+                    fallHeight,
+                    Baritone.settings().maxFallHeightBucket.value,
+                    Baritone.settings().maxFallHeightHayBale.value,
+                    Baritone.settings().allowWaterBucketFall.value,
+                    Baritone.settings().allowMultiMlg.value,
+                    waterEvaporates
+            );
+            if (mlgSlot == null) {
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
+            activeStrategy = mlgSlot.strategy();
 
-            if (ctx.player().position().y - dest.getY() < ctx.playerController().getBlockReachDistance() && !ctx.player().onGround()) {
-                ctx.player().getInventory().setSelectedSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketWater()));
+            // Early predictive aim window: lead by vertical velocity + reach so 1-tick rotation lag never causes splats
+            double reach = ctx.playerController().getBlockReachDistance();
+            double leadWindow = reach + 3.0 + Math.abs(ctx.player().getDeltaMovement().y) * 2.0;
+            double distAboveDest = ctx.player().position().y - dest.getY();
+            if (distAboveDest <= leadWindow && !ctx.player().onGround()) {
+                if (mlgSlot.hand() == InteractionHand.MAIN_HAND && mlgSlot.hotbarSlot() >= 0) {
+                    ctx.player().getInventory().setSelectedSlot(mlgSlot.hotbarSlot());
+                } else if (mlgSlot.hand() == InteractionHand.OFF_HAND) {
+                    // Pick an empty or non-interactive main-hand slot if available so offhand MLG item fires cleanly
+                    for (int i = 0; i < 9; i++) {
+                        if (ctx.player().getInventory().getItem(i).isEmpty()) {
+                            ctx.player().getInventory().setSelectedSlot(i);
+                            break;
+                        }
+                    }
+                }
 
-                targetRotation = new Rotation(toDest.getYaw(), 90.0F);
+                // Aim accurately at top face center of dest.below() instead of blind pitch 90
+                Vec3 topFaceCenter = new Vec3(dest.x + 0.5, dest.y, dest.z + 0.5);
+                targetRotation = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), topFaceCenter, ctx.playerRotations());
+                urgentRotation = true;
+
+                boolean interactiveBelow = MovementHelper.isInteractiveBlock(belowState);
+                if (activeStrategy.requiresSneakOnLanding) {
+                    state.setInput(Input.SNEAK, true);
+                } else if (interactiveBelow && !activeStrategy.forbidsSneakOnLanding) {
+                    state.setInput(Input.SNEAK, true);
+                } else if (activeStrategy.forbidsSneakOnLanding) {
+                    // SlimeBlock ONLY negates fall damage when !isSuppressingBounce() (not sneaking)
+                    state.setInput(Input.SNEAK, false);
+                }
 
                 if (ctx.isLookingAt(dest) || ctx.isLookingAt(dest.below())) {
+                    if (interactiveBelow && activeStrategy.forbidsSneakOnLanding) {
+                        state.setInput(Input.SNEAK, true);
+                    }
                     state.setInput(Input.CLICK_RIGHT, true);
+                    placedMlg = true;
+                    placedStrategy = activeStrategy;
                 }
+            }
+        } else if (activeStrategy != null) {
+            // Post-placement touchdown sneak rules
+            if (activeStrategy.forbidsSneakOnLanding) {
+                state.setInput(Input.SNEAK, false);
+            } else if (activeStrategy.requiresSneakOnLanding) {
+                state.setInput(Input.SNEAK, true);
             }
         }
 
-        if (!MovementHelper.openDoors(ctx, state, src, new BetterBlockPos(dest.x, src.y, dest.z))) {
+        if (!MovementHelper.openDoors(ctx, state, src, new BetterBlockPos(dest.x, src.y, dest.z))
+                || !MovementHelper.openFenceGates(ctx, state, src, new BetterBlockPos(dest.x, src.y, dest.z))) {
             return state;
         }
 
         if (targetRotation != null) {
-            state.setTarget(new MovementTarget(targetRotation, true));
+            state.setTarget(new MovementTarget(targetRotation, true, urgentRotation));
         } else {
             state.setTarget(new MovementTarget(toDest, false));
         }
-        if (playerFeet.equals(dest) && (ctx.player().position().y - playerFeet.getY() < 0.094 || isWater)) { // 0.094 because lilypads
-            if (isWater) { // only match water, not flowing water (which we cannot pick up with a bucket)
-                if (Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketEmpty()))) {
-                    ctx.player().getInventory().setSelectedSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketEmpty()));
-                    if (ctx.player().getDeltaMovement().y >= 0) {
-                        return state.setInput(Input.CLICK_RIGHT, true);
-                    } else {
+
+        boolean landed = playerFeet.equals(dest) && (ctx.player().position().y - playerFeet.getY() < 0.094
+                || isAnyWater || isPowderSnow || destState.is(Blocks.COBWEB)
+                || destState.is(Blocks.TWISTING_VINES) || destState.is(Blocks.SCAFFOLDING));
+        boolean landedOnPlacedBlock = placedMlg && placedStrategy != null && !placedStrategy.bucketPickup
+                && (playerFeet.equals(dest) || playerFeet.equals(dest.above()))
+                && (ctx.player().onGround() || Math.abs(ctx.player().getDeltaMovement().y) < 0.15);
+
+        if (landed || landedOnPlacedBlock) {
+            // Only pick up water / powder snow that WE placed (never steal natural lakes or loop on flowing water)
+            if (placedMlg && placedStrategy != null && placedStrategy.bucketPickup) {
+                boolean canScoop = (placedStrategy == MlgStrategy.WATER_BUCKET && isSourceWater)
+                        || (placedStrategy == MlgStrategy.POWDER_SNOW_BUCKET && isPowderSnow);
+                if (canScoop) {
+                    int emptySlot = MlgHelper.findEmptyBucketSlot(ctx.player());
+                    if (emptySlot >= 0) {
+                        ctx.player().getInventory().setSelectedSlot(emptySlot);
+                    }
+                    if (emptySlot != -1) {
+                        Vec3 scoopTarget = new Vec3(dest.x + 0.5, dest.y + 0.2, dest.z + 0.5);
+                        Rotation scoopRot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), scoopTarget, ctx.playerRotations());
+                        state.setTarget(new MovementTarget(scoopRot, true, true));
+                        if (ctx.player().getDeltaMovement().y >= -0.05) {
+                            return state.setInput(Input.CLICK_RIGHT, true);
+                        }
                         return state;
                     }
-                } else {
-                    if (ctx.player().getDeltaMovement().y >= 0) {
-                        return state.setStatus(MovementStatus.SUCCESS);
-                    } // don't else return state; we need to stay centered because this water might be flowing under the surface
+                }
+                return state.setStatus(MovementStatus.SUCCESS);
+            }
+            if (isAnyWater) {
+                if (ctx.player().getDeltaMovement().y >= 0) {
+                    return state.setStatus(MovementStatus.SUCCESS);
                 }
             } else {
                 return state.setStatus(MovementStatus.SUCCESS);
             }
         }
+
         Vec3 destCenter = VecUtils.getBlockPosCenter(dest); // we are moving to the 0.5 center not the edge (like if we were falling on a ladder)
         if (Math.abs(ctx.player().position().x + ctx.player().getDeltaMovement().x - destCenter.x) > 0.1 || Math.abs(ctx.player().position().z + ctx.player().getDeltaMovement().z - destCenter.z) > 0.1) {
-            if (!ctx.player().onGround() && Math.abs(ctx.player().getDeltaMovement().y) > 0.4) {
+            if (!ctx.player().onGround() && Math.abs(ctx.player().getDeltaMovement().y) > 0.4
+                    && (activeStrategy == null || !activeStrategy.forbidsSneakOnLanding)) {
                 state.setInput(Input.SNEAK, true);
             }
             state.setInput(Input.MOVE_FORWARD, true);
@@ -189,7 +278,7 @@ public class MovementFall extends Movement {
             double dist = Math.abs(avoid.getX() * (destCenter.x - avoid.getX() / 2.0 - ctx.player().position().x)) + Math.abs(avoid.getZ() * (destCenter.z - avoid.getZ() / 2.0 - ctx.player().position().z));
             if (dist < 0.6) {
                 state.setInput(Input.MOVE_FORWARD, true);
-            } else if (!ctx.player().onGround()) {
+            } else if (!ctx.player().onGround() && (activeStrategy == null || !activeStrategy.requiresSneakOnLanding)) {
                 state.setInput(Input.SNEAK, false);
             }
         }

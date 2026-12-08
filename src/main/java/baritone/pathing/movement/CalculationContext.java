@@ -107,6 +107,9 @@ public class CalculationContext {
     public final boolean allowCrawling;
     public final boolean allowDiagonalParkour;
     public final boolean allowDescendingParkour;
+    public final boolean allowMultiMlg;
+    public final int maxFallHeightHayBale;
+    public final MlgStrategy bestMlgStrategy;
     public final double crawlOneBlockCost;
     public final double underwaterOxygenPenalty;
     public final boolean allowPlaceInFluidsSource;
@@ -160,7 +163,13 @@ public class CalculationContext {
                 Baritone.settings().allowSprint.value && baritone.getPlayerContext().player().getFoodData().getFoodLevel() > 6,
                 frostWalkerLevel(baritone.getPlayerContext().player()),
                 waterSpeedMultiplier(baritone.getPlayerContext().player()),
-                PlayerAttributesSnapshot.fromPlayer(baritone.getPlayerContext().player(), baritone.getPlayerContext().world())
+                PlayerAttributesSnapshot.fromPlayer(baritone.getPlayerContext().player(), baritone.getPlayerContext().world()),
+                MlgHelper.findBestStrategy(
+                        baritone.getPlayerContext().player(),
+                        Baritone.settings().allowWaterBucketFall.value,
+                        Baritone.settings().allowMultiMlg.value,
+                        PlayerAttributesSnapshot.doesWaterEvaporate(baritone.getPlayerContext().world())
+                )
         );
     }
 
@@ -192,11 +201,30 @@ public class CalculationContext {
                 canSprint,
                 frostWalker,
                 waterSpeedMultiplier,
-                PlayerAttributesSnapshot.DEFAULT.toBuilder().waterMovementEfficiency(waterSpeedMultiplier).build()
+                PlayerAttributesSnapshot.DEFAULT.toBuilder().waterMovementEfficiency(waterSpeedMultiplier).build(),
+                hasWaterBucket ? MlgStrategy.WATER_BUCKET : null
         );
     }
 
     protected CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, Level world, WorldData worldData, BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeedMultiplier, PlayerAttributesSnapshot attributesSnapshot) {
+        this(
+                baritone,
+                forUseOnAnotherThread,
+                world,
+                worldData,
+                bsi,
+                toolSet,
+                hasThrowaway,
+                hasWaterBucket,
+                canSprint,
+                frostWalker,
+                waterSpeedMultiplier,
+                attributesSnapshot,
+                hasWaterBucket && (attributesSnapshot == null || !attributesSnapshot.waterEvaporates) ? MlgStrategy.WATER_BUCKET : null
+        );
+    }
+
+    protected CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, Level world, WorldData worldData, BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeedMultiplier, PlayerAttributesSnapshot attributesSnapshot, MlgStrategy mlgStrategy) {
         this.precomputedData = PrecomputedData.forCurrentSettings();
         this.safeForThreadedUse = forUseOnAnotherThread;
         this.baritone = baritone;
@@ -232,6 +260,14 @@ public class CalculationContext {
         this.allowCrawling = Baritone.settings().allowCrawling.value;
         this.allowDiagonalParkour = Baritone.settings().allowDiagonalParkour.value;
         this.allowDescendingParkour = Baritone.settings().allowDescendingParkour.value;
+        this.allowMultiMlg = Baritone.settings().allowMultiMlg.value;
+        this.maxFallHeightHayBale = Baritone.settings().maxFallHeightHayBale.value;
+        this.bestMlgStrategy = MlgHelper.isStrategyEnabled(
+                mlgStrategy,
+                Baritone.settings().allowWaterBucketFall.value || hasWaterBucket,
+                this.allowMultiMlg,
+                this.attributes.waterEvaporates
+        ) ? mlgStrategy : null;
         this.allowPlaceInFluidsSource = Baritone.settings().allowPlaceInFluidsSource.value;
         this.allowPlaceInFluidsFlow = Baritone.settings().allowPlaceInFluidsFlow.value;
         this.avoidUpdatingFallingBlocks = Baritone.settings().avoidUpdatingFallingBlocks.value;

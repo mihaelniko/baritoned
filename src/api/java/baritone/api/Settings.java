@@ -1745,6 +1745,43 @@ public final class Settings {
     public final Setting<Boolean> allowDescendingParkour = new Setting<>(false);
 
     /**
+     * Allow Multi-MLG fall saves beyond water buckets (powder snow bucket, slime block, cobweb,
+     * twisting vines, scaffolding, and hay bale), including Nether-safe saves when water evaporates.
+     */
+    public final Setting<Boolean> allowMultiMlg = new Setting<>(true);
+
+    /**
+     * Maximum fall height (in blocks) for Hay Bale MLG saves (80% fall-damage reduction).
+     */
+    public final Setting<Integer> maxFallHeightHayBale = new Setting<>(15);
+
+    /**
+     * Enable kinematic slew-rate aiming: bounds per-tick angular velocity and acceleration with
+     * critically damped arrival instead of instant single-tick snaps.
+     */
+    public final Setting<Boolean> slewRateAiming = new Setting<>(false);
+
+    /**
+     * Maximum yaw angular speed in degrees per tick when {@link #slewRateAiming} is enabled.
+     */
+    public final Setting<Double> slewMaxYawDegPerTick = new Setting<>(35.0);
+
+    /**
+     * Maximum pitch angular speed in degrees per tick when {@link #slewRateAiming} is enabled.
+     */
+    public final Setting<Double> slewMaxPitchDegPerTick = new Setting<>(25.0);
+
+    /**
+     * Maximum angular acceleration in degrees per tick^2 when {@link #slewRateAiming} is enabled (0 disables acceleration clamping).
+     */
+    public final Setting<Double> slewMaxAccelDegPerTickSq = new Setting<>(18.0);
+
+    /**
+     * Bypass slew-rate damping on urgent safety snaps (such as MLG fall saves and Elytra collision flares).
+     */
+    public final Setting<Boolean> slewUrgentBypass = new Setting<>(true);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

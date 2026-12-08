@@ -24,6 +24,7 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
+import baritone.pathing.movement.MlgHelper;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
@@ -222,9 +223,12 @@ public class MovementDescend extends Movement {
                 res.cost = tentativeCost;
                 return false;
             }
-            if (reachedMinimum && context.hasWaterBucket && unprotectedFallHeight <= context.maxFallHeightBucket + 1
-                    && !ontoBlock.hasProperty(BlockStateProperties.WATERLOGGED)
-                    && !(ontoBlock.getBlock() instanceof SimpleWaterloggedBlock)) {
+            if (reachedMinimum
+                    && context.bestMlgStrategy != null
+                    && context.worldBorder.canPlaceAt(destX, destZ)
+                    && !context.isPossiblyProtected(destX, newY + 1, destZ)
+                    && MovementHelper.isReplaceable(destX, newY + 1, destZ, context.get(destX, newY + 1, destZ), context.bsi)
+                    && MlgHelper.canUseOnLanding(context.bestMlgStrategy, ontoBlock, unprotectedFallHeight, context.maxFallHeightBucket, context.maxFallHeightHayBale)) {
                 res.x = destX;
                 res.y = newY + 1;// this is the block we're falling onto, so dest is +1
                 res.z = destZ;

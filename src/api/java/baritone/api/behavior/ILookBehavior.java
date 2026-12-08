@@ -40,6 +40,19 @@ public interface ILookBehavior extends IBehavior {
     void updateTarget(Rotation rotation, boolean blockInteract);
 
     /**
+     * Updates the current {@link ILookBehavior} target with an optional urgency flag. Urgent targets
+     * (such as MLG fall-save placements or Elytra emergency crash flares) bypass slew-rate damping when
+     * {@link Settings#slewUrgentBypass} is enabled.
+     *
+     * @param rotation      The target rotations
+     * @param blockInteract Whether the target rotations are needed for a block interaction
+     * @param urgent        Whether this rotation requires an immediate emergency snap
+     */
+    default void updateTarget(Rotation rotation, boolean blockInteract, boolean urgent) {
+        updateTarget(rotation, blockInteract);
+    }
+
+    /**
      * The aim processor instance for this {@link ILookBehavior}, which is responsible for applying additional,
      * deterministic transformations to the target rotation set by {@link #updateTarget}.
      *

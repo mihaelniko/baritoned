@@ -180,7 +180,8 @@ public abstract class Movement implements IMovement, MovementHelper {
         currentState.getTarget().getRotation().ifPresent(rotation ->
                 baritone.getLookBehavior().updateTarget(
                         rotation,
-                        currentState.getTarget().hasToForceRotations()));
+                        currentState.getTarget().hasToForceRotations(),
+                        currentState.getTarget().isUrgent()));
         baritone.getInputOverrideHandler().clearAllKeys();
         currentState.getInputStates().forEach((input, forced) -> {
             baritone.getInputOverrideHandler().setInputForceState(input, forced);
