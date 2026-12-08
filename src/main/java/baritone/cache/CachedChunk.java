@@ -305,6 +305,10 @@ public final class CachedChunk {
         return sections.length;
     }
 
+    public boolean isSectionEmpty(int sectionIdx) {
+        return sectionIdx < 0 || sectionIdx >= sections.length || sections[sectionIdx] == null;
+    }
+
     byte[] getSection(int sectionIdx) {
         return sections[sectionIdx];
     }

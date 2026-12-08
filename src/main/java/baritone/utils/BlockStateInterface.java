@@ -20,6 +20,7 @@ package baritone.utils;
 import baritone.Baritone;
 import baritone.api.utils.IPlayerContext;
 import baritone.cache.CachedRegion;
+import baritone.cache.CachedWorld;
 import baritone.cache.WorldData;
 import baritone.utils.accessor.IClientChunkProvider;
 import baritone.utils.pathing.BetterWorldBorder;
@@ -140,6 +141,18 @@ public class BlockStateInterface {
         this.maxY = minY + height - 1;
         this.isPassableBlockPos = new BlockPos.MutableBlockPos();
         this.access = new BlockStateInterfaceAccessWrapper(this);
+    }
+
+    public CachedWorld getCachedWorld() {
+        return worldData != null ? worldData.cache : null;
+    }
+
+    public LevelChunk getLoadedChunk(int chunkX, int chunkZ) {
+        if (provider == null) {
+            return null;
+        }
+        LevelChunk chunk = provider.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
+        return (chunk != null && !chunk.isEmpty()) ? chunk : null;
     }
 
     public boolean worldContainsLoadedChunk(int blockX, int blockZ) {

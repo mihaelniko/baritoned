@@ -23,6 +23,7 @@ import baritone.api.IBaritone;
 import baritone.api.cache.ICachedWorld;
 import baritone.api.cache.IWorldData;
 import baritone.api.utils.Helper;
+import baritone.pathing.calc.hpa.HpaGraph;
 import com.google.common.cache.CacheBuilder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
@@ -118,6 +119,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
 
     private volatile boolean closed;
     private volatile BiConsumer<Integer, Integer> chunkInvalidationListener;
+    private final HpaGraph hpaGraph = new HpaGraph();
 
     private final FutureTask<Void> packerFuture;
     private final ScheduledFuture<?> autoSaveFuture;
@@ -151,6 +153,10 @@ public final class CachedWorld implements ICachedWorld, Helper {
         this.chunkInvalidationListener = listener;
     }
 
+    public HpaGraph getHpaGraph() {
+        return hpaGraph;
+    }
+
     public DimensionType getDimension() {
         return dimension;
     }
@@ -167,6 +173,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
         toPackMap.clear();
         dirtySectionMasks.clear();
         regionLoadLocks.clear();
+        hpaGraph.clear();
     }
 
     @Override
@@ -242,6 +249,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
     void updateCachedChunk(CachedChunk chunk) {
         CachedRegion region = getOrCreateRegion(chunk.x >> 5, chunk.z >> 5);
         region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk);
+        hpaGraph.invalidateChunk(chunk.x, chunk.z);
         BiConsumer<Integer, Integer> listener = this.chunkInvalidationListener;
         if (listener != null) {
             listener.accept(chunk.x, chunk.z);
@@ -302,11 +310,12 @@ public final class CachedWorld implements ICachedWorld, Helper {
             if (dist > 1024) {
                 logDebug("Deleting cached region from ram");
                 cachedRegions.remove(getRegionID(region.getX(), region.getZ()), region);
-                if (listener != null) {
-                    int baseCx = region.getX() << 5;
-                    int baseCz = region.getZ() << 5;
-                    for (int cx = 0; cx < 32; cx++) {
-                        for (int cz = 0; cz < 32; cz++) {
+                int baseCx = region.getX() << 5;
+                int baseCz = region.getZ() << 5;
+                for (int cx = 0; cx < 32; cx++) {
+                    for (int cz = 0; cz < 32; cz++) {
+                        hpaGraph.invalidateChunk(baseCx + cx, baseCz + cz);
+                        if (listener != null) {
                             listener.accept(baseCx + cx, baseCz + cz);
                         }
                     }

@@ -40,6 +40,8 @@ final class InMemoryTestWorld {
 
     private final Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
     private final BlockState defaultState;
+    private int minPopulatedY = MIN_Y + HEIGHT;
+    private int maxPopulatedY = MIN_Y;
 
     InMemoryTestWorld() {
         this(Blocks.AIR.defaultBlockState());
@@ -52,6 +54,22 @@ final class InMemoryTestWorld {
 
     void set(int x, int y, int z, BlockState state) {
         blocks.put(BetterBlockPos.serializeToLong(x, y, z), state);
+        if (!state.isAir()) {
+            if (y > maxPopulatedY) {
+                maxPopulatedY = y;
+            }
+            if (y < minPopulatedY) {
+                minPopulatedY = y;
+            }
+        }
+    }
+
+    int getMinPopulatedY() {
+        return minPopulatedY;
+    }
+
+    int getMaxPopulatedY() {
+        return maxPopulatedY;
     }
 
     void fillFloor(int x0, int x1, int y, int z0, int z1, BlockState state) {
