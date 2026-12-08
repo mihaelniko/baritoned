@@ -27,6 +27,7 @@ public class InventoryPauserProcess extends BaritoneProcessHelper {
     boolean pauseRequestedLastTick;
     boolean safeToCancelLastTick;
     int ticksOfStationary;
+    long lastTickedGameTime = Long.MIN_VALUE;
 
     public InventoryPauserProcess(Baritone baritone) {
         super(baritone);
@@ -34,10 +35,7 @@ public class InventoryPauserProcess extends BaritoneProcessHelper {
 
     @Override
     public boolean isActive() {
-        if (ctx.player() == null || ctx.world() == null) {
-            return false;
-        }
-        return true;
+        return ctx.player() != null && ctx.world() != null && pauseRequestedLastTick;
     }
 
     private double motion() {
@@ -49,18 +47,34 @@ public class InventoryPauserProcess extends BaritoneProcessHelper {
     }
 
     public boolean stationaryForInventoryMove() {
+        long now = ctx.world() != null ? ctx.world().getGameTime() : 0L;
+        if (lastTickedGameTime != Long.MIN_VALUE && now - lastTickedGameTime > 1) {
+            ticksOfStationary = 0;
+            safeToCancelLastTick = false;
+        }
+        if (safeToCancelLastTick && ticksOfStationary > 1) {
+            pauseRequestedLastTick = false;
+            ticksOfStationary = 0;
+            safeToCancelLastTick = false;
+            return true;
+        }
         pauseRequestedLastTick = true;
-        return safeToCancelLastTick && ticksOfStationary > 1;
+        return false;
     }
 
     @Override
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         //logDebug(pauseRequestedLastTick + " " + safeToCancelLastTick + " " + ticksOfStationary);
         safeToCancelLastTick = isSafeToCancel;
+        if (ctx.world() != null) {
+            lastTickedGameTime = ctx.world().getGameTime();
+        }
         if (pauseRequestedLastTick) {
             pauseRequestedLastTick = false;
             if (stationaryNow()) {
                 ticksOfStationary++;
+            } else {
+                ticksOfStationary = 0;
             }
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
@@ -70,7 +84,10 @@ public class InventoryPauserProcess extends BaritoneProcessHelper {
 
     @Override
     public void onLostControl() {
-
+        pauseRequestedLastTick = false;
+        safeToCancelLastTick = false;
+        ticksOfStationary = 0;
+        lastTickedGameTime = Long.MIN_VALUE;
     }
 
     @Override

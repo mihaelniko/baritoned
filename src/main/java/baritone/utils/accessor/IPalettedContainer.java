@@ -26,6 +26,8 @@ public interface IPalettedContainer<T> {
 
     BitStorage getStorage();
 
+    IData<T> getData();
+
 
     public interface IData<T> {
 

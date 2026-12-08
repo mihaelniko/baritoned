@@ -53,7 +53,7 @@ public final class GameEventHandler implements IEventBus, Helper {
     public final void onTick(TickEvent event) {
         if (event.getType() == TickEvent.Type.IN) {
             try {
-                baritone.bsi = new BlockStateInterface(baritone.getPlayerContext(), true);
+                baritone.bsi = new BlockStateInterface(baritone.getPlayerContext(), false);
             } catch (Exception ex) {
                 ex.printStackTrace();
                 baritone.bsi = null;

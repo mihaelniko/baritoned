@@ -83,6 +83,11 @@ public abstract class MixinPalettedContainer<T> implements IPalettedContainer<T>
         return data().getStorage();
     }
 
+    @Override
+    public IData<T> getData() {
+        return data();
+    }
+
     @Unique
     private IData<T> data() {
         try {

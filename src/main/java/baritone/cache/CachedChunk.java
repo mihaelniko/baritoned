@@ -129,6 +129,10 @@ public final class CachedChunk {
     public final long cacheTimestamp;
 
     CachedChunk(int x, int z, int height, BitSet data, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp) {
+        this(x, z, 0, height, data, overview, specialBlockLocations, cacheTimestamp);
+    }
+
+    CachedChunk(int x, int z, int minY, int height, BitSet data, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp) {
         this.size = size(height);
         this.sizeInBytes = sizeInBytes(size);
         validateSize(data);
@@ -145,7 +149,7 @@ public final class CachedChunk {
             this.special = null;
         } else {
             this.special = new Int2ObjectOpenHashMap<>();
-            setSpecial();
+            setSpecial(minY);
         }
         calculateHeightMap();
     }
@@ -158,10 +162,13 @@ public final class CachedChunk {
         return size / 8;
     }
 
-    private final void setSpecial() {
+    private void setSpecial(int minY) {
         for (Map.Entry<String, List<BlockPos>> entry : specialBlockLocations.entrySet()) {
             for (BlockPos pos : entry.getValue()) {
-                special.put(getPositionIndex(pos.getX(), pos.getY(), pos.getZ()), entry.getKey());
+                int shiftedY = pos.getY() - minY;
+                if (shiftedY >= 0 && shiftedY < height) {
+                    special.put(getPositionIndex(pos.getX(), shiftedY, pos.getZ()), entry.getKey());
+                }
             }
         }
     }
@@ -193,7 +200,7 @@ public final class CachedChunk {
                 return Blocks.BEDROCK.defaultBlockState();
             }
 
-            if ((dimensionId == Level.OVERWORLD || dimensionId == Level.NETHER) && y < dimension.minY() + 5) {
+            if ((dimensionId == Level.OVERWORLD || dimensionId == Level.NETHER) && y < 5) {
                 // solid blocks below 5 are commonly bedrock
                 // however, returning bedrock always would be a little yikes
                 // discourage paths that include breaking blocks below 5 a little more heavily just so that it takes paths breaking what's known to be stone (at 5 or above) instead of what could maybe be bedrock (below 5)

@@ -22,6 +22,7 @@ import baritone.utils.accessor.IClientChunkProvider;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
@@ -30,6 +31,24 @@ import net.minecraft.client.multiplayer.ClientLevel;
 
 @Mixin(ClientChunkCache.class)
 public class MixinClientChunkProvider implements IClientChunkProvider {
+
+    @Unique
+    private static final Field STORAGE_FIELD;
+
+    static {
+        Field found = null;
+        for (Field f : ClientChunkCache.class.getDeclaredFields()) {
+            if (IChunkArray.class.isAssignableFrom(f.getType())) {
+                f.setAccessible(true);
+                found = f;
+                break;
+            }
+        }
+        if (found == null) {
+            throw new RuntimeException(Arrays.toString(ClientChunkCache.class.getDeclaredFields()));
+        }
+        STORAGE_FIELD = found;
+    }
 
     @Final
     @Shadow
@@ -49,15 +68,10 @@ public class MixinClientChunkProvider implements IClientChunkProvider {
 
     @Override
     public IChunkArray extractReferenceArray() {
-        for (Field f : ClientChunkCache.class.getDeclaredFields()) {
-            if (IChunkArray.class.isAssignableFrom(f.getType())) {
-                try {
-                    return (IChunkArray) f.get(this);
-                } catch (IllegalAccessException e) {
-                    throw new RuntimeException(e);
-                }
-            }
+        try {
+            return (IChunkArray) STORAGE_FIELD.get(this);
+        } catch (IllegalAccessException e) {
+            throw new RuntimeException(e);
         }
-        throw new RuntimeException(Arrays.toString(ClientChunkCache.class.getDeclaredFields()));
     }
 }

@@ -47,12 +47,15 @@ public enum FasterWorldScanner implements IWorldScanner {
         if (maxSearchRadius < 0) {
             throw new IllegalArgumentException("chunkRange must be >= 0");
         }
+        if (ctx.minecraft() != null && ctx.minecraft().options != null) {
+            maxSearchRadius = Math.min(maxSearchRadius, ctx.minecraft().options.renderDistance().get() + 2);
+        }
         return scanChunksInternal(ctx, filter, getChunkRange(ctx.playerFeet().x >> 4, ctx.playerFeet().z >> 4, maxSearchRadius), max);
     }
 
     @Override
     public List<BlockPos> scanChunk(IPlayerContext ctx, BlockOptionalMetaLookup filter, ChunkPos pos, int max, int yLevelThreshold) {
-        Stream<BlockPos> stream = scanChunkInternal(ctx, filter, pos, max);
+        Stream<BlockPos> stream = scanChunkInternal(ctx, filter, pos, max, new GlobalPaletteCache());
         if (max >= 0) {
             stream = stream.limit(max);
         }
@@ -123,8 +126,9 @@ public enum FasterWorldScanner implements IWorldScanner {
     private List<BlockPos> scanChunksInternal(IPlayerContext ctx, BlockOptionalMetaLookup lookup, List<ChunkPos> chunkPositions, int maxBlocks) {
         assert ctx.world() != null;
         try {
+            GlobalPaletteCache globalPaletteCache = new GlobalPaletteCache();
             // p -> scanChunkInternal(ctx, lookup, p)
-            Stream<BlockPos> posStream = chunkPositions.parallelStream().flatMap(p -> scanChunkInternal(ctx, lookup, p, maxBlocks));
+            Stream<BlockPos> posStream = chunkPositions.parallelStream().flatMap(p -> scanChunkInternal(ctx, lookup, p, maxBlocks, globalPaletteCache));
             if (maxBlocks >= 0) {
                 // WARNING: this can be expensive if maxBlocks is large...
                 // see limit's javadoc
@@ -138,7 +142,7 @@ public enum FasterWorldScanner implements IWorldScanner {
     }
 
     // max < 0 means no limit
-    private Stream<BlockPos> scanChunkInternal(IPlayerContext ctx, BlockOptionalMetaLookup lookup, ChunkPos pos, int max) {
+    private Stream<BlockPos> scanChunkInternal(IPlayerContext ctx, BlockOptionalMetaLookup lookup, ChunkPos pos, int max, GlobalPaletteCache globalPaletteCache) {
         ChunkSource chunkProvider = ctx.world().getChunkSource();
         // if chunk is not loaded, return empty stream
         if (!chunkProvider.hasChunk(pos.x(), pos.z())) {
@@ -154,11 +158,11 @@ public enum FasterWorldScanner implements IWorldScanner {
         if (chunk == null) { // unloaded between hasChunk and here, we're not on the main thread
             return Stream.empty();
         }
-        return collectChunkSections(lookup, chunk, chunkX, chunkZ, playerSectionY, max < 0 ? Integer.MAX_VALUE : max).stream();
+        return collectChunkSections(lookup, chunk, chunkX, chunkZ, playerSectionY, max < 0 ? Integer.MAX_VALUE : max, globalPaletteCache).stream();
     }
 
 
-    private List<BlockPos> collectChunkSections(BlockOptionalMetaLookup lookup, LevelChunk chunk, long chunkX, long chunkZ, int playerSection, int max) {
+    private List<BlockPos> collectChunkSections(BlockOptionalMetaLookup lookup, LevelChunk chunk, long chunkX, long chunkZ, int playerSection, int max, GlobalPaletteCache globalPaletteCache) {
         // iterate over sections relative to player
         // the caller only keeps the first max hits overall, in order, so no one chunk can ever contribute more than max
         // stop there. #mine stone used to build ~12k BlockPos per chunk, in every chunk, and throw nearly all of them out
@@ -170,34 +174,39 @@ public enum FasterWorldScanner implements IWorldScanner {
         int j = playerSection;
         for (; (i >= 0 || j < l) && blocks.size() < max; ++j, --i) {
             if (j < l) {
-                visitSection(lookup, sections[j], blocks, chunkX, chunkY + j * 16, chunkZ, max);
+                visitSection(lookup, sections[j], blocks, chunkX, chunkY + j * 16, chunkZ, max, globalPaletteCache);
             }
             if (i >= 0 && blocks.size() < max) {
-                visitSection(lookup, sections[i], blocks, chunkX, chunkY + i * 16, chunkZ, max);
+                visitSection(lookup, sections[i], blocks, chunkX, chunkY + i * 16, chunkZ, max, globalPaletteCache);
             }
         }
         return blocks;
     }
 
-    private void visitSection(BlockOptionalMetaLookup lookup, LevelChunkSection section, List<BlockPos> blocks, long chunkX, int sectionY, long chunkZ, int max) {
+    private void visitSection(BlockOptionalMetaLookup lookup, LevelChunkSection section, List<BlockPos> blocks, long chunkX, int sectionY, long chunkZ, int max, GlobalPaletteCache globalPaletteCache) {
         if (section == null || section.hasOnlyAir()) {
             return;
         }
 
         PalettedContainer<BlockState> sectionContainer = section.getStates();
-        //this won't work if the PaletteStorage is of the type EmptyPaletteStorage
-        if (((IPalettedContainer<BlockState>) sectionContainer).getStorage() == null) {
+        IPalettedContainer.IData<BlockState> data = ((IPalettedContainer<BlockState>) sectionContainer).getData();
+        if (data == null) {
+            return;
+        }
+        BitStorage array = data.getStorage();
+        // this won't work if the PaletteStorage is of the type EmptyPaletteStorage
+        if (array == null) {
             return;
         }
 
-        Palette<BlockState> palette = ((IPalettedContainer<BlockState>) sectionContainer).getPalette();
+        Palette<BlockState> palette = data.getPalette();
 
         if (palette instanceof SingleValuePalette) {
             // single value palette doesn't have any data
             if (lookup.has(palette.valueFor(0))) {
                 // this is 4k hits, but collectChunkSections's max keeps us from returning more than anyone will look at
-                for (int x = 0; x < 16; ++x) {
-                    for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16 && blocks.size() < max; ++x) {
+                    for (int y = 0; y < 16 && blocks.size() < max; ++y) {
                         for (int z = 0; z < 16 && blocks.size() < max; ++z) {
                             blocks.add(new BlockPos(
                                 (int) chunkX + x,
@@ -211,12 +220,11 @@ public enum FasterWorldScanner implements IWorldScanner {
             return;
         }
 
-        boolean[] isInFilter = getIncludedFilterIndices(lookup, palette);
+        boolean[] isInFilter = getIncludedFilterIndices(lookup, palette, globalPaletteCache);
         if (isInFilter.length == 0) {
             return;
         }
 
-        BitStorage array = ((IPalettedContainer<BlockState>) section.getStates()).getStorage();
         long[] longArray = array.getRaw();
         int arraySize = array.getSize();
         int bitsPerEntry = array.getBits();
@@ -226,8 +234,6 @@ public enum FasterWorldScanner implements IWorldScanner {
             long l = longArray[i];
             for (int offset = 0; offset <= (64 - bitsPerEntry) && idx < arraySize; offset += bitsPerEntry, ++idx) {
                 int value = (int) ((l >> offset) & maxEntryValue);
-                // the palette and the storage were read separately and the main thread can resize the section in
-                // between, which used to be an ArrayIndexOutOfBoundsException from this line
                 if (value < isInFilter.length && isInFilter[value]) {
                     if (blocks.size() >= max) {
                         return;
@@ -243,12 +249,12 @@ public enum FasterWorldScanner implements IWorldScanner {
         }
     }
 
-    private boolean[] getIncludedFilterIndices(BlockOptionalMetaLookup lookup, Palette<BlockState> palette) {
+    private boolean[] getIncludedFilterIndices(BlockOptionalMetaLookup lookup, Palette<BlockState> palette, GlobalPaletteCache globalPaletteCache) {
         boolean commonBlockFound = false;
         BlockState[] paletteMap = getPalette(palette);
 
         if (paletteMap == PALETTE_REGISTRY_SENTINEL) {
-            return getIncludedFilterIndicesFromRegistry(lookup);
+            return globalPaletteCache.get(lookup);
         }
 
         int size = paletteMap.length;
@@ -271,16 +277,31 @@ public enum FasterWorldScanner implements IWorldScanner {
         return isInFilter;
     }
 
-    private boolean[] getIncludedFilterIndicesFromRegistry(BlockOptionalMetaLookup lookup) {
+    private static boolean[] getIncludedFilterIndicesFromRegistry(BlockOptionalMetaLookup lookup) {
         boolean[] isInFilter = new boolean[Block.BLOCK_STATE_REGISTRY.size()];
+        boolean any = false;
 
         for (BlockOptionalMeta bom : lookup.blocks()) {
             for (BlockState state : bom.getAllBlockStates()) {
                 isInFilter[Block.BLOCK_STATE_REGISTRY.getId(state)] = true;
+                any = true;
             }
         }
 
-        return isInFilter;
+        return any ? isInFilter : new boolean[0];
+    }
+
+    private static final class GlobalPaletteCache {
+        private volatile boolean[] indices;
+
+        boolean[] get(BlockOptionalMetaLookup lookup) {
+            boolean[] cached = this.indices;
+            if (cached == null) {
+                cached = getIncludedFilterIndicesFromRegistry(lookup);
+                this.indices = cached;
+            }
+            return cached;
+        }
     }
 
     /**

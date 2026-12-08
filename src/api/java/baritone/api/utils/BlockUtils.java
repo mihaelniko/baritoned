@@ -21,12 +21,12 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.block.Block;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class BlockUtils {
 
-    private static transient Map<String, Block> resourceCache = new HashMap<>();
+    private static final ConcurrentHashMap<String, Optional<Block>> resourceCache = new ConcurrentHashMap<>();
 
     public static String blockToString(Block block) {
         Identifier loc = BuiltInRegistries.BLOCK.getKey(block);
@@ -49,19 +49,18 @@ public class BlockUtils {
     }
 
     public static Block stringToBlockNullable(String name) {
-        // do NOT just replace this with a computeWithAbsent, it isn't thread safe
-        Block block = resourceCache.get(name); // map is never mutated in place so this is safe
-        if (block != null) {
-            return block;
+        if (name == null) {
+            return null;
         }
-        if (resourceCache.containsKey(name)) {
-            return null; // cached as null
+        Optional<Block> cached = resourceCache.get(name);
+        if (cached != null) {
+            return cached.orElse(null);
         }
-        block = BuiltInRegistries.BLOCK.getOptional(Identifier.tryParse(name.contains(":") ? name : "minecraft:" + name)).orElse(null);
-        Map<String, Block> copy = new HashMap<>(resourceCache); // read only copy is safe, wont throw concurrentmodification
-        copy.put(name, block);
-        resourceCache = copy;
-        return block;
+        Optional<Block> resolved = resourceCache.computeIfAbsent(name, key -> {
+            Identifier id = Identifier.tryParse(key.contains(":") ? key : "minecraft:" + key);
+            return id == null ? Optional.empty() : BuiltInRegistries.BLOCK.getOptional(id);
+        });
+        return resolved.orElse(null);
     }
 
     private BlockUtils() {}

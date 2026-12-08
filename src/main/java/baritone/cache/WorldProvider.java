@@ -70,6 +70,9 @@ public class WorldProvider implements IWorldProvider {
      * @param world The new world
      */
     public final void initWorld(Level world) {
+        if (this.currentWorld != null) {
+            closeWorld();
+        }
         this.getSaveDirectories(world).ifPresent(dirs -> {
             final Path worldDir = dirs.first();
             final Path readmeDir = dirs.second();
@@ -92,7 +95,9 @@ public class WorldProvider implements IWorldProvider {
 
             System.out.println("Baritone world data dir: " + worldDataDir);
             synchronized (worldCache) {
-                this.currentWorld = worldCache.computeIfAbsent(worldDataDir, d -> new WorldData(d, world.dimensionType(), world.dimension()));
+                WorldData data = worldCache.computeIfAbsent(worldDataDir, d -> new WorldData(d, world.dimensionType(), world.dimension()));
+                data.acquire();
+                this.currentWorld = data;
             }
             this.mcWorld = ctx.world();
         });
@@ -105,7 +110,14 @@ public class WorldProvider implements IWorldProvider {
         if (world == null) {
             return;
         }
-        world.onClose();
+        boolean lastRef;
+        synchronized (worldCache) {
+            lastRef = world.release();
+            if (lastRef) {
+                worldCache.remove(world.directory, world);
+            }
+        }
+        world.onClose(lastRef);
     }
 
     private Path getWorldDataDirectory(Path parent, Level world) {

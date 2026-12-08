@@ -42,7 +42,16 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * @author Brady
@@ -54,6 +63,19 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * The maximum number of regions in any direction from (0,0)
      */
     private static final int REGION_MAX = 30_000_000 / 512 + 1;
+
+    private static final ScheduledExecutorService CACHE_SAVER = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "Baritone-CacheSaver");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    private static final AtomicInteger CACHE_IO_THREAD_ID = new AtomicInteger(1);
+    private static final ExecutorService CACHE_IO_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
+        Thread thread = new Thread(r, "Baritone-CacheIO-" + CACHE_IO_THREAD_ID.getAndIncrement());
+        thread.setDaemon(true);
+        return thread;
+    });
 
     /**
      * A map of all of the cached regions.
@@ -91,6 +113,12 @@ public final class CachedWorld implements ICachedWorld, Helper {
 
     private final ResourceKey<Level> dimensionId;
 
+    private volatile boolean closed;
+
+    private final FutureTask<Void> packerFuture;
+
+    private final ScheduledFuture<?> autoSaveFuture;
+
     CachedWorld(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
         if (!Files.exists(directory)) {
             try {
@@ -102,25 +130,36 @@ public final class CachedWorld implements ICachedWorld, Helper {
         this.dimension = dimension;
         this.dimensionId = dimensionId;
         System.out.println("Cached world directory: " + directory);
-        Baritone.getExecutor().execute(new PackerThread());
-        Baritone.getExecutor().execute(() -> {
-            try {
-                Thread.sleep(30000);
-                while (true) {
-                    // since a region only saves if it's been modified since its last save
-                    // saving every 10 minutes means that once it's time to exit
-                    // we'll only have a couple regions to save
-                    save();
-                    Thread.sleep(600000);
-                }
-            } catch (InterruptedException e) {
-                e.printStackTrace();
+        this.packerFuture = new FutureTask<>(new PackerThread(), null);
+        Baritone.getExecutor().execute(this.packerFuture);
+        this.autoSaveFuture = CACHE_SAVER.scheduleWithFixedDelay(() -> {
+            if (closed) {
+                return;
             }
-        });
+            try {
+                // since a region only saves if it's been modified since its last save
+                // saving every 10 minutes means that once it's time to exit
+                // we'll only have a couple regions to save
+                save();
+            } catch (Throwable th) {
+                th.printStackTrace();
+            }
+        }, 30, 600, TimeUnit.SECONDS);
+    }
+
+    public void close() {
+        closed = true;
+        autoSaveFuture.cancel(false);
+        packerFuture.cancel(true);
+        toPackQueue.clear();
+        toPackMap.clear();
     }
 
     @Override
     public final void queueForPacking(LevelChunk chunk) {
+        if (closed) {
+            return;
+        }
         if (toPackMap.put(chunk.getPos(), chunk) == null) {
             toPackQueue.add(chunk.getPos());
         }
@@ -188,11 +227,23 @@ public final class CachedWorld implements ICachedWorld, Helper {
             return;
         }
         long start = System.nanoTime() / 1000000L;
-        allRegions().parallelStream().forEach(region -> {
+        List<CachedRegion> regions = allRegions();
+        List<Future<?>> saveFutures = new ArrayList<>(regions.size());
+        for (CachedRegion region : regions) {
             if (region != null) {
-                region.save(this.directory);
+                saveFutures.add(CACHE_IO_EXECUTOR.submit(() -> region.save(this.directory)));
             }
-        });
+        }
+        for (Future<?> future : saveFutures) {
+            try {
+                future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ExecutionException e) {
+                e.getCause().printStackTrace();
+            }
+        }
         long now = System.nanoTime() / 1000000L;
         System.out.println("World save took " + (now - start) + "ms");
         prune();
@@ -350,10 +401,14 @@ public final class CachedWorld implements ICachedWorld, Helper {
 
     private class PackerThread implements Runnable {
 
+        @Override
         public void run() {
-            while (true) {
+            while (!closed && !Thread.currentThread().isInterrupted()) {
                 try {
                     ChunkPos pos = toPackQueue.take();
+                    if (closed) {
+                        break;
+                    }
                     LevelChunk chunk = toPackMap.remove(pos);
                     if (chunk == null) {
                         // toPackMap has soft values, so the chunk can be collected while it waits in the queue
@@ -367,7 +422,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
                     CachedWorld.this.updateCachedChunk(cached);
                     //System.out.println("Processed chunk at " + chunk.x + "," + chunk.z);
                 } catch (InterruptedException e) {
-                    e.printStackTrace();
+                    Thread.currentThread().interrupt();
                     break;
                 } catch (Throwable th) {
                     // in the case of an exception, keep consuming from the queue so as not to leak memory

@@ -39,6 +39,7 @@ public class WorldData implements IWorldData {
     //public final MapData map;
     public final Path directory;
     public final DimensionType dimension;
+    private int activeProviders;
 
     WorldData(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
         this.directory = directory;
@@ -47,10 +48,31 @@ public class WorldData implements IWorldData {
         this.dimension = dimension;
     }
 
+    void acquire() {
+        activeProviders++;
+    }
+
+    boolean release() {
+        if (activeProviders > 0) {
+            activeProviders--;
+        }
+        return activeProviders == 0;
+    }
+
     public void onClose() {
+        onClose(true);
+    }
+
+    void onClose(boolean shouldCloseCache) {
         Baritone.getExecutor().execute(() -> {
             System.out.println("Started saving the world in a new thread");
-            cache.save();
+            try {
+                cache.save();
+            } finally {
+                if (shouldCloseCache) {
+                    cache.close();
+                }
+            }
         });
     }
 

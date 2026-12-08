@@ -193,6 +193,9 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
                     }
                     // we aren't calculating
                     queuePathEvent(PathEvent.CALC_STARTED);
+                    if (context == null || context.getClass() == CalculationContext.class) {
+                        context = new CalculationContext(baritone, true);
+                    }
                     findPathInNewThread(expectedSegmentStart, true, context);
                 }
                 return;
@@ -232,6 +235,9 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
                     // if we actually included current, it wouldn't start planning ahead until the last movement was done, if the last movement took more than 7.5 seconds on its own
                     logDebug("Path almost over. Planning ahead...");
                     queuePathEvent(PathEvent.NEXT_SEGMENT_CALC_STARTED);
+                    if (context == null || context.getClass() == CalculationContext.class) {
+                        context = new CalculationContext(baritone, true);
+                    }
                     findPathInNewThread(current.getPath().getDest(), false, context);
                 }
             }
@@ -263,8 +269,6 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         secretInternalSetGoal(command.goal);
         if (command instanceof PathingCommandContext) {
             context = ((PathingCommandContext) command).desiredCalcContext;
-        } else {
-            context = new CalculationContext(baritone, true);
         }
         if (goal == null) {
             return false;
@@ -274,11 +278,17 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         }
         synchronized (pathPlanLock) {
             if (current != null) {
+                if (context == null) {
+                    context = new CalculationContext(baritone, true);
+                }
                 return false;
             }
             synchronized (pathCalcLock) {
                 if (inProgress != null) {
                     return false;
+                }
+                if (!(command instanceof PathingCommandContext)) {
+                    context = new CalculationContext(baritone, true);
                 }
                 queuePathEvent(PathEvent.CALC_STARTED);
                 findPathInNewThread(expectedSegmentStart, true, context);
@@ -382,6 +392,9 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
     }
 
     public CalculationContext secretInternalGetCalculationContext() {
+        if (context == null) {
+            context = new CalculationContext(baritone, true);
+        }
         return context;
     }
 
