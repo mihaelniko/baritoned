@@ -1080,8 +1080,13 @@ public interface MovementHelper extends ActionCosts, Helper {
             Direction side = pos.equals(to) || pos.equals(to.above()) ? direction : direction.getOpposite();
             BlockState door = BlockStateInterface.get(ctx, pos);
             if (DoorBlock.isWoodenDoor(door) && !isDoorPassable(door, side)) {
-                state.setTarget(new MovementState.MovementTarget(RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.calculateBlockCenter(ctx.world(), pos), ctx.playerRotations()), true))
-                        .setInput(Input.CLICK_RIGHT, true);
+                Rotation rot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.calculateBlockCenter(ctx.world(), pos), ctx.playerRotations());
+                state.setTarget(new MovementState.MovementTarget(rot, true));
+                if (!Baritone.settings().humanMode.value
+                        || ctx.isLookingAt(pos)
+                        || baritone.behavior.LookBehavior.isWithinTolerance(ctx.playerRotations(), rot, Baritone.settings().humanAimSettleToleranceDeg.value)) {
+                    state.setInput(Input.CLICK_RIGHT, true);
+                }
                 return false;
             }
         }
@@ -1097,8 +1102,12 @@ public interface MovementHelper extends ActionCosts, Helper {
             if (isHandOpenableTrapdoor(bs.getBlock()) && !bs.getValue(TrapDoorBlock.OPEN)) {
                 Optional<Rotation> rot = RotationUtils.reachable(ctx, pos);
                 if (rot.isPresent()) {
-                    state.setTarget(new MovementState.MovementTarget(rot.get(), true))
-                            .setInput(Input.CLICK_RIGHT, true);
+                    state.setTarget(new MovementState.MovementTarget(rot.get(), true));
+                    if (!Baritone.settings().humanMode.value
+                            || ctx.isLookingAt(pos)
+                            || baritone.behavior.LookBehavior.isWithinTolerance(ctx.playerRotations(), rot.get(), Baritone.settings().humanAimSettleToleranceDeg.value)) {
+                        state.setInput(Input.CLICK_RIGHT, true);
+                    }
                     return false;
                 }
             }
@@ -1112,8 +1121,12 @@ public interface MovementHelper extends ActionCosts, Helper {
             if (bs.getBlock() instanceof FenceGateBlock && !bs.getValue(FenceGateBlock.OPEN)) {
                 Optional<Rotation> rot = RotationUtils.reachable(ctx, pos);
                 if (rot.isPresent()) {
-                    state.setTarget(new MovementState.MovementTarget(rot.get(), true))
-                            .setInput(Input.CLICK_RIGHT, true);
+                    state.setTarget(new MovementState.MovementTarget(rot.get(), true));
+                    if (!Baritone.settings().humanMode.value
+                            || ctx.isLookingAt(pos)
+                            || baritone.behavior.LookBehavior.isWithinTolerance(ctx.playerRotations(), rot.get(), Baritone.settings().humanAimSettleToleranceDeg.value)) {
+                        state.setInput(Input.CLICK_RIGHT, true);
+                    }
                     return false;
                 }
             }

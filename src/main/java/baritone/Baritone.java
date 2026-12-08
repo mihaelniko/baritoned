@@ -30,6 +30,9 @@ import baritone.cache.WorldProvider;
 import baritone.command.manager.CommandManager;
 import baritone.event.GameEventHandler;
 import baritone.process.*;
+import baritone.process.human.AutoEatProcess;
+import baritone.process.human.AutoTorchProcess;
+import baritone.process.human.SafetyRetreatProcess;
 import baritone.selection.SelectionManager;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.GuiClick;
@@ -97,6 +100,7 @@ public class Baritone implements IBaritone {
     private final InventoryPauserProcess inventoryPauserProcess;
     private final IElytraProcess elytraProcess;
     private final SupplyProcess supplyProcess;
+    private final RealisticExplorerProcess realisticExplorerProcess;
 
     private final PathingControlManager pathingControlManager;
     private final SelectionManager selectionManager;
@@ -141,6 +145,10 @@ public class Baritone implements IBaritone {
             this.inventoryPauserProcess  = this.registerProcess(InventoryPauserProcess::new);
             this.elytraProcess           = this.registerProcess(ElytraProcess::create);
             this.supplyProcess           = this.registerProcess(SupplyProcess::new);
+            this.realisticExplorerProcess = this.registerProcess(RealisticExplorerProcess::new);
+            this.registerProcess(SafetyRetreatProcess::new);
+            this.registerProcess(AutoEatProcess::new);
+            this.registerProcess(AutoTorchProcess::new);
             this.registerProcess(BackfillProcess::new);
         }
 
@@ -261,6 +269,11 @@ public class Baritone implements IBaritone {
     @Override
     public SupplyProcess getSupplyProcess() {
         return this.supplyProcess;
+    }
+
+    @Override
+    public RealisticExplorerProcess getRealisticExplorerProcess() {
+        return this.realisticExplorerProcess;
     }
 
     @Override

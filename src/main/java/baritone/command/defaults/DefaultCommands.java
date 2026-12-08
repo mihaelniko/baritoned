@@ -70,7 +70,9 @@ public final class DefaultCommands {
                 new SelCommand(baritone),
                 new ElytraCommand(baritone),
                 new SupplyCommand(baritone),
-                new MacroCommand(baritone)
+                new MacroCommand(baritone),
+                new HumanCommand(baritone),
+                new RexploreCommand(baritone)
         ));
         ExecutionControlCommands prc = new ExecutionControlCommands(baritone);
         commands.add(prc.pauseCommand);

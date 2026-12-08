@@ -1,0 +1,267 @@
+/*
+ * This file is part of Baritone.
+ *
+ * Baritone is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * Baritone is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with Baritone.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package baritone.process.human;
+
+import baritone.Baritone;
+import baritone.api.pathing.goals.GoalRunAway;
+import baritone.api.process.PathingCommand;
+import baritone.api.process.PathingCommandType;
+import baritone.api.utils.BetterBlockPos;
+import baritone.behavior.human.HumanVision;
+import baritone.utils.BaritoneProcessHelper;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.spider.Spider;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Temporary {@code #human} survival reflex process (priority {@code -0.1}, {@code isTemporary = true})
+ * that retreats cleanly from dangerous hostile mobs when threatened or low on health, and cancels
+ * its own temporary path segment before yielding back to lower-priority worker processes.
+ */
+public final class SafetyRetreatProcess extends BaritoneProcessHelper {
+
+    public static final double PRIORITY = -0.1;
+    private static final double IMMEDIATE_AWARENESS_DIST = 4.5;
+    private static final double SAFE_RECOVERY_DIST = 14.0;
+
+    public static final class ThreatSample {
+        public final BlockPos pos;
+        public final double distSq;
+        public final double weight;
+
+        public ThreatSample(BlockPos pos, double distSq, double weight) {
+            this.pos = pos;
+            this.distSq = distSq;
+            this.weight = weight;
+        }
+    }
+
+    private final HumanVision vision = new HumanVision();
+    private boolean retreating;
+    private int retreatTicks;
+    private boolean needsSegmentCleanup;
+
+    public SafetyRetreatProcess(Baritone baritone) {
+        super(baritone);
+    }
+
+    /**
+     * Pure threat evaluator: returns {@code Optional.of(threatPositions)} when the player should
+     * retreat (either low health with nearby hostiles, or acute close-range danger such as an
+     * approaching Creeper or pack of hostiles).
+     */
+    public static Optional<BlockPos[]> evaluateRetreatThreats(
+            List<ThreatSample> threats,
+            float health,
+            float maxHealth,
+            float retreatHealthThreshold,
+            boolean currentlyRetreating
+    ) {
+        if (threats == null || threats.isEmpty()) {
+            return Optional.empty();
+        }
+        double totalScore = 0.0;
+        double minDistSq = Double.POSITIVE_INFINITY;
+        for (ThreatSample t : threats) {
+            double dist = Math.max(1.0, Math.sqrt(t.distSq));
+            totalScore += t.weight / dist;
+            if (t.distSq < minDistSq) {
+                minDistSq = t.distSq;
+            }
+        }
+        boolean lowHealth = health <= retreatHealthThreshold;
+        double enterScore = lowHealth ? 0.12 : 0.45;
+        double exitScore = lowHealth ? 0.06 : 0.15;
+        boolean trigger = currentlyRetreating
+                ? (totalScore >= exitScore || (lowHealth && minDistSq < SAFE_RECOVERY_DIST * SAFE_RECOVERY_DIST))
+                : (totalScore >= enterScore || (lowHealth && minDistSq < 10.0 * 10.0));
+        if (!trigger) {
+            return Optional.empty();
+        }
+        BlockPos[] avoid = new BlockPos[threats.size()];
+        for (int i = 0; i < threats.size(); i++) {
+            avoid[i] = threats.get(i).pos;
+        }
+        return Optional.of(avoid);
+    }
+
+    @Override
+    public double priority() {
+        return PRIORITY;
+    }
+
+    @Override
+    public boolean isTemporary() {
+        return true;
+    }
+
+    @Override
+    public boolean isActive() {
+        if (needsSegmentCleanup) {
+            return true;
+        }
+        if (!Baritone.settings().humanMode.value || !Baritone.settings().humanAutoRetreat.value) {
+            if (retreating) {
+                retreating = false;
+                needsSegmentCleanup = true;
+                return true;
+            }
+            return false;
+        }
+        if (ctx.player() == null || ctx.world() == null) {
+            return false;
+        }
+        List<ThreatSample> threats = collectPerceivedThreats();
+        Optional<BlockPos[]> decision = evaluateRetreatThreats(
+                threats,
+                ctx.player().getHealth(),
+                ctx.player().getMaxHealth(),
+                Baritone.settings().humanRetreatHealthThreshold.value,
+                retreating
+        );
+        if (decision.isPresent()) {
+            return true;
+        }
+        if (retreating) {
+            retreating = false;
+            retreatTicks = 0;
+            needsSegmentCleanup = true;
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
+        if (needsSegmentCleanup) {
+            needsSegmentCleanup = false;
+            baritone.getPathingBehavior().cancelSegmentIfSafe();
+            return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+        if (!Baritone.settings().humanMode.value || !Baritone.settings().humanAutoRetreat.value) {
+            retreating = false;
+            needsSegmentCleanup = true;
+            return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+        List<ThreatSample> threats = collectPerceivedThreats();
+        Optional<BlockPos[]> avoid = evaluateRetreatThreats(
+                threats,
+                ctx.player().getHealth(),
+                ctx.player().getMaxHealth(),
+                Baritone.settings().humanRetreatHealthThreshold.value,
+                retreating
+        );
+        if (avoid.isEmpty() || (calcFailed && retreatTicks > 40)) {
+            retreating = false;
+            retreatTicks = 0;
+            baritone.getPathingBehavior().cancelSegmentIfSafe();
+            return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+        retreating = true;
+        retreatTicks++;
+        return new PathingCommand(
+                new GoalRunAway(SAFE_RECOVERY_DIST, avoid.get()),
+                PathingCommandType.REVALIDATE_GOAL_AND_PATH
+        );
+    }
+
+    private List<ThreatSample> collectPerceivedThreats() {
+        List<ThreatSample> result = new ArrayList<>();
+        long now = ctx.world().getGameTime();
+        Vec3 eye = ctx.playerHead();
+        BetterBlockPos feet = ctx.playerFeet();
+        boolean recentlyHurt = ctx.player().hurtTime > 0;
+        boolean hasNightVision = ctx.player().hasEffect(MobEffects.NIGHT_VISION);
+        double fov = Baritone.settings().humanVisionFovDeg.value;
+        int minLight = Baritone.settings().humanVisionMinLight.value;
+        int reactionDelay = Baritone.settings().humanReactionDelayTicks.value;
+
+        for (Entity entity : ctx.entities()) {
+            if (!isHostileThreat(entity)) {
+                continue;
+            }
+            double distSq = entity.distanceToSqr(ctx.player());
+            if (distSq > 16.0 * 16.0) {
+                continue;
+            }
+            boolean immediate = distSq <= IMMEDIATE_AWARENESS_DIST * IMMEDIATE_AWARENESS_DIST || recentlyHurt;
+            if (!immediate) {
+                BlockPos ePos = entity.blockPosition();
+                int blockLight = ctx.world().getBrightness(LightLayer.BLOCK, ePos);
+                int skyLight = ctx.world().getBrightness(LightLayer.SKY, ePos);
+                if (!HumanVision.isLightSufficient(blockLight, skyLight, hasNightVision, false, minLight)) {
+                    continue;
+                }
+                Vec3 center = entity.getBoundingBox().getCenter();
+                if (!HumanVision.isWithinFov(ctx.playerRotations(), eye, center, fov, 75.0)) {
+                    continue;
+                }
+                if (!HumanVision.hasLineOfSight(ctx.world(), ctx.player(), eye, center, null)) {
+                    continue;
+                }
+                if (!vision.observeAndCheckReacted(entity.getId(), now, reactionDelay)) {
+                    continue;
+                }
+            }
+            double weight = (entity instanceof Creeper) ? 2.5 : 1.0;
+            result.add(new ThreatSample(entity.blockPosition(), distSq, weight));
+        }
+        vision.pruneStale(now, 80L);
+        return result;
+    }
+
+    private static boolean isHostileThreat(Entity entity) {
+        if (!(entity instanceof Enemy) || !entity.isAlive()) {
+            return false;
+        }
+        if (entity instanceof Spider && entity.getLightLevelDependentMagicValue() >= 0.5f) {
+            return false;
+        }
+        if (entity instanceof ZombifiedPiglin zp && zp.getLastHurtByMob() == null) {
+            return false;
+        }
+        if (entity instanceof Enderman em && !em.isCreepy()) {
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public void onLostControl() {
+        retreating = false;
+        retreatTicks = 0;
+        needsSegmentCleanup = false;
+        vision.clear();
+    }
+
+    @Override
+    public String displayName0() {
+        return "Human: Safety Retreat";
+    }
+}

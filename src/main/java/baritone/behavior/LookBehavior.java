@@ -26,6 +26,7 @@ import baritone.api.event.events.*;
 import baritone.api.event.events.type.EventState;
 import baritone.api.utils.IPlayerContext;
 import baritone.api.utils.Rotation;
+import baritone.behavior.human.HumanGlanceController;
 import baritone.behavior.look.ForkableRandom;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 
@@ -54,7 +55,9 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
     private final AimProcessor processor;
     private final SlewRateController slewController;
+    private final HumanGlanceController glanceController;
     private Rotation resolvedTickRotation;
+    private long lookTickCounter;
 
     private final Deque<Float> smoothYawBuffer;
     private final Deque<Float> smoothPitchBuffer;
@@ -63,6 +66,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         super(baritone);
         this.processor = new AimProcessor(baritone.getPlayerContext());
         this.slewController = new SlewRateController();
+        this.glanceController = new HumanGlanceController();
         this.smoothYawBuffer = new ArrayDeque<>();
         this.smoothPitchBuffer = new ArrayDeque<>();
     }
@@ -74,8 +78,31 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
     @Override
     public void updateTarget(Rotation rotation, boolean blockInteract, boolean urgent) {
-        this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract), urgent);
+        this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract), urgent, blockInteract);
         this.resolvedTickRotation = null;
+    }
+
+    /**
+     * Returns whether current effective rotation has converged within {@code toleranceDeg} of the
+     * active target (or {@code true} if no target is active or the target is urgent).
+     */
+    public boolean isAimSettled(double toleranceDeg) {
+        if (this.target == null || this.target.urgent) {
+            return true;
+        }
+        return isWithinTolerance(ctx.playerRotations(), this.target.rotation, toleranceDeg);
+    }
+
+    /**
+     * Pure angular convergence check (shortest-arc yaw + pitch Euclidean error).
+     */
+    public static boolean isWithinTolerance(Rotation current, Rotation desired, double toleranceDeg) {
+        if (current == null || desired == null) {
+            return true;
+        }
+        double dYaw = shortestAngleDelta(current.getYaw(), desired.getYaw(), true);
+        double dPitch = desired.getPitch() - current.getPitch();
+        return Math.hypot(dYaw, dPitch) <= Math.max(0.0, toleranceDeg);
     }
 
     private Rotation resolveTargetRotation() {
@@ -84,6 +111,12 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         }
         Rotation desired = this.target.rotation;
         Settings settings = Baritone.settings();
+        boolean allowGlance = settings.humanMode.value
+                && settings.humanIdleGlances.value
+                && settings.slewRateAiming.value
+                && !this.target.urgent
+                && !this.target.blockInteract;
+        desired = this.glanceController.applyGlance(desired, this.lookTickCounter, allowGlance);
         if (settings.slewRateAiming.value) {
             if (this.target.urgent && settings.slewUrgentBypass.value) {
                 this.slewController.reset();
@@ -112,6 +145,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     @Override
     public void onTick(TickEvent event) {
         if (event.getType() == TickEvent.Type.IN) {
+            this.lookTickCounter++;
             this.processor.tick();
         }
     }
@@ -194,6 +228,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         this.target = null;
         this.resolvedTickRotation = null;
         this.slewController.reset();
+        this.glanceController.reset();
         this.smoothYawBuffer.clear();
         this.smoothPitchBuffer.clear();
     }
@@ -403,11 +438,13 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         public final Rotation rotation;
         public final Mode mode;
         public final boolean urgent;
+        public final boolean blockInteract;
 
-        public Target(Rotation rotation, Mode mode, boolean urgent) {
+        public Target(Rotation rotation, Mode mode, boolean urgent, boolean blockInteract) {
             this.rotation = rotation;
             this.mode = mode;
             this.urgent = urgent;
+            this.blockInteract = blockInteract;
         }
 
         enum Mode {

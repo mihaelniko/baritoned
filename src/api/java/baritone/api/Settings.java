@@ -1983,6 +1983,84 @@ public final class Settings {
     public final Setting<Color> colorWaypointUser = new Setting<>(Color.MAGENTA);
 
     /**
+     * Global realistic human-behavior mode: enables FOV/light/LOS perception gating, aim-convergence
+     * click gating, subtle idle head glances, and temporary survival reflexes (retreat, eat, torch).
+     */
+    public final Setting<Boolean> humanMode = new Setting<>(false);
+
+    /**
+     * Horizontal field-of-view cone (in degrees) for {@link #humanMode} visual perception.
+     */
+    public final Setting<Double> humanVisionFovDeg = new Setting<>(110.0);
+
+    /**
+     * Minimum light level (0-15) required for {@link #humanMode} to visually spot non-emissive targets
+     * without Night Vision.
+     */
+    public final Setting<Integer> humanVisionMinLight = new Setting<>(1);
+
+    /**
+     * Reaction delay in ticks after first seeing a target before {@link #humanMode} reacts to it.
+     */
+    public final Setting<Integer> humanReactionDelayTicks = new Setting<>(5);
+
+    /**
+     * Maximum angular error (in degrees) allowed before non-urgent clicks fire when {@link #humanMode} is active.
+     */
+    public final Setting<Double> humanAimSettleToleranceDeg = new Setting<>(6.0);
+
+    /**
+     * Emit occasional subtle slew-bounded idle curiosity glances during straight travel when {@link #humanMode}
+     * and {@link #slewRateAiming} are enabled.
+     */
+    public final Setting<Boolean> humanIdleGlances = new Setting<>(true);
+
+    /**
+     * Automatically retreat from dangerous hostile mobs when {@link #humanMode} is enabled.
+     */
+    public final Setting<Boolean> humanAutoRetreat = new Setting<>(true);
+
+    /**
+     * Health threshold (in HP, max 20) below which nearby threats trigger {@link #humanAutoRetreat}.
+     */
+    public final Setting<Float> humanRetreatHealthThreshold = new Setting<>(8.0f);
+
+    /**
+     * Automatically pause and eat safe carried food when hungry or healing under {@link #humanMode}.
+     */
+    public final Setting<Boolean> humanAutoEat = new Setting<>(true);
+
+    /**
+     * Food level (0-20) at or below which {@link #humanAutoEat} triggers.
+     */
+    public final Setting<Integer> humanEatHungerThreshold = new Setting<>(14);
+
+    /**
+     * Automatically place carried torches in dark underground areas under {@link #humanMode}.
+     */
+    public final Setting<Boolean> humanAutoTorch = new Setting<>(true);
+
+    /**
+     * Maximum block light level (0-15) that triggers {@link #humanAutoTorch}.
+     */
+    public final Setting<Integer> humanTorchLightThreshold = new Setting<>(4);
+
+    /**
+     * Minimum block distance between consecutive automatic torches placed by {@link #humanAutoTorch}.
+     */
+    public final Setting<Integer> humanTorchMinSpacing = new Setting<>(7);
+
+    /**
+     * Spacing in blocks between side branches in RealisticExplorerProcess branch-mining mode.
+     */
+    public final Setting<Integer> rexploreBranchSpacing = new Setting<>(4);
+
+    /**
+     * Allow RealisticExplorerProcess to pause and mine visibly exposed ore veins spotted through HumanVision.
+     */
+    public final Setting<Boolean> rexploreMineVisibleOres = new Setting<>(true);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

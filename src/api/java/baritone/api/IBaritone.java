@@ -103,6 +103,14 @@ public interface IBaritone {
     }
 
     /**
+     * @return The {@link IRealisticExplorerProcess} instance, or {@code null} if unavailable
+     * @see IRealisticExplorerProcess
+     */
+    default IRealisticExplorerProcess getRealisticExplorerProcess() {
+        return null;
+    }
+
+    /**
      * @return The {@link IWorldProvider} instance
      * @see IWorldProvider
      */
