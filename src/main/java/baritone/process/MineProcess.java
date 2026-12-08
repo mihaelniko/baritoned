@@ -44,6 +44,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
 
 import static baritone.api.pathing.movement.ActionCosts.COST_INF;
@@ -313,7 +314,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         return new GoalBlock(loc.below());
     }
 
-    private static class GoalThreeBlocks extends GoalTwoBlocks {
+    public static class GoalThreeBlocks extends GoalTwoBlocks {
 
         public GoalThreeBlocks(BlockPos pos) {
             super(pos);
@@ -330,6 +331,28 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
             int yDiff = y - this.y;
             int zDiff = z - this.z;
             return GoalBlock.calculate(xDiff, yDiff < -1 ? yDiff + 2 : yDiff == -1 ? 0 : yDiff, zDiff);
+        }
+
+        @Override
+        public int spatialMinY() {
+            return this.y - 2;
+        }
+
+        @Override
+        public int exactGoalPointEstimate() {
+            return 3;
+        }
+
+        @Override
+        public void forEachExactGoalPoint(LongConsumer serializedPosConsumer) {
+            serializedPosConsumer.accept(BetterBlockPos.serializeToLong(x, y, z));
+            serializedPosConsumer.accept(BetterBlockPos.serializeToLong(x, y - 1, z));
+            serializedPosConsumer.accept(BetterBlockPos.serializeToLong(x, y - 2, z));
+        }
+
+        @Override
+        public boolean isSpatialIndexable() {
+            return getClass() == GoalThreeBlocks.class;
         }
 
         @Override

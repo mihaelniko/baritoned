@@ -22,12 +22,14 @@ import baritone.api.utils.SettingsUtil;
 import baritone.api.utils.interfaces.IGoalRenderPos;
 import net.minecraft.core.BlockPos;
 
+import java.util.function.LongConsumer;
+
 /**
  * A specific BlockPos goal
  *
  * @author leijurv
  */
-public class GoalBlock implements Goal, IGoalRenderPos {
+public class GoalBlock implements Goal, IGoalRenderPos, ISpatialGoal {
 
     /**
      * The X block position of this goal
@@ -103,6 +105,51 @@ public class GoalBlock implements Goal, IGoalRenderPos {
     @Override
     public BlockPos getGoalPos() {
         return new BlockPos(x, y, z);
+    }
+
+    @Override
+    public int spatialMinX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMaxX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMinY() {
+        return y;
+    }
+
+    @Override
+    public int spatialMaxY() {
+        return y;
+    }
+
+    @Override
+    public int spatialMinZ() {
+        return z;
+    }
+
+    @Override
+    public int spatialMaxZ() {
+        return z;
+    }
+
+    @Override
+    public int exactGoalPointEstimate() {
+        return 1;
+    }
+
+    @Override
+    public void forEachExactGoalPoint(LongConsumer serializedPosConsumer) {
+        serializedPosConsumer.accept(BetterBlockPos.serializeToLong(x, y, z));
+    }
+
+    @Override
+    public boolean isSpatialIndexable() {
+        return getClass() == GoalBlock.class;
     }
 
     public static double calculate(double xDiff, int yDiff, double zDiff) {

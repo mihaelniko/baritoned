@@ -20,19 +20,21 @@ package baritone.pathing.calc;
 import baritone.Baritone;
 import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
-import baritone.api.pathing.movement.ActionCosts;
+import baritone.api.pathing.goals.GoalInverted;
+import baritone.api.pathing.goals.GoalRunAway;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.SettingsUtil;
 import baritone.pathing.calc.openset.Primitive4AryHeap;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Moves;
 import baritone.utils.pathing.Favoring;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 
 import java.util.Optional;
 
 /**
- * The actual A* pathfinding backed by SoA {@link NodeArena}, {@link Primitive4AryHeap},
- * {@link SearchCachePool}, and flattened {@link MoveExpander}.
+ * Anytime Repairing A* (ARA*) / weighted-to-optimal ground pathfinder backed by SoA {@link NodeArena},
+ * {@link Primitive4AryHeap}, {@link SearchCachePool}, flattened {@link MoveExpander}, and heading turn penalties.
  *
  * @author leijurv
  */
@@ -45,27 +47,56 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
     private final Favoring favoring;
     private final CalculationContext calcContext;
     private final boolean isFavoring;
+    private final int maxNodes;
 
     // how much the last calculate0 chewed through. written at the end because the loop likes its locals
     public int numNodesConsidered;
     public int numMovementsConsidered;
 
+    // Diagnostics for unit testing / telemetry
+    int firstGoalNodesConsidered = -1;
+    double lastPassWeight = 1.0;
+    double finalIncumbentCost = Double.POSITIVE_INFINITY;
+
     // Per-expansion scratch fields accessed by accept() (single-threaded inside calculate0)
     private Primitive4AryHeap activeOpenSet;
+    private IntArrayList activeInconsList;
     private double[] bestHeuristicSoFar;
     private double minimumImprovement;
+    private double turnPenalty;
+    private double activeWeight;
+    private int activeSearchIter;
+    private boolean inconsEnabled;
     private int currentNodeId;
     private int currentX;
     private int currentY;
     private int currentZ;
     private double currentG;
+    private byte currentPrevDir;
     private boolean failing;
 
+    // Incumbent tracking (snapshotted so refinement passes cannot corrupt a valid incumbent on timeout)
+    private int incumbentGoalId = -1;
+    private double incumbentG = Double.POSITIVE_INFINITY;
+    private double incumbentH = 0.0;
+    private double incumbentF = Double.POSITIVE_INFINITY;
+    private int[] snapX;
+    private int[] snapY;
+    private int[] snapZ;
+    private double[] snapG;
+    private byte[] snapMoveOrd;
+    private int snapLen;
+
     public AStarPathFinder(BetterBlockPos realStart, int startX, int startY, int startZ, Goal goal, Favoring favoring, CalculationContext context) {
+        this(realStart, startX, startY, startZ, goal, favoring, context, Integer.MAX_VALUE);
+    }
+
+    public AStarPathFinder(BetterBlockPos realStart, int startX, int startY, int startZ, Goal goal, Favoring favoring, CalculationContext context, int maxNodes) {
         super(realStart, startX, startY, startZ, goal, context, favoring != null && !favoring.isEmpty());
         this.favoring = favoring;
         this.calcContext = context;
         this.isFavoring = favoring != null && !favoring.isEmpty();
+        this.maxNodes = maxNodes;
     }
 
     static double heapKey(double g, double h, double weight) {
@@ -76,16 +107,17 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
     protected Optional<IPath> calculate0(long primaryTimeout, long failureTimeout) {
         SearchCachePool.SearchBuffers buf = this.searchBuffers;
         Primitive4AryHeap openSet = buf.openSet;
+        IntArrayList inconsList = buf.inconsList;
         openSet.clear();
+        inconsList.clear();
         this.activeOpenSet = openSet;
+        this.activeInconsList = inconsList;
 
         int startId = arena.getOrCreateNode(startX, startY, startZ, goal);
         arena.setG(startId, 0.0);
         double startH = arena.h(startId);
         startNodeId = startId;
         numNodesCreated = arena.size();
-
-        openSet.insert(startId, heapKey(0.0, startH, 1.0));
 
         double[] bestH = new double[COEFFICIENTS.length];
         for (int i = 0; i < bestH.length; i++) {
@@ -99,76 +131,218 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
         if (slowPath) {
             logDebug("slowPath is on, path timeout will be " + Baritone.settings().slowPathTimeoutMS.value + "ms instead of " + primaryTimeout + "ms");
         }
-        long primaryTimeoutTime = startTime + (slowPath ? Baritone.settings().slowPathTimeoutMS.value : primaryTimeout);
-        long failureTimeoutTime = startTime + (slowPath ? Baritone.settings().slowPathTimeoutMS.value : failureTimeout);
+        long effectivePrimary = slowPath ? Baritone.settings().slowPathTimeoutMS.value : primaryTimeout;
+        long effectiveFailure = slowPath ? Baritone.settings().slowPathTimeoutMS.value : failureTimeout;
+        long primaryTimeoutTime = startTime + effectivePrimary;
+        long failureTimeoutTime = startTime + effectiveFailure;
 
         this.failing = true;
         this.minimumImprovement = Baritone.settings().minimumImprovementRepropagation.value ? MIN_IMPROVEMENT : 0.0;
+        this.turnPenalty = Math.max(0.0, Baritone.settings().turnPenalty.value);
+
+        double w0 = Math.max(1.0, Baritone.settings().araInitialWeight.value);
+        boolean araEnabled = Baritone.settings().useAraStar.value
+                && w0 > 1.0
+                && !slowPath
+                && !(goal instanceof GoalInverted)
+                && !(goal instanceof GoalRunAway)
+                && startH >= 0.0;
+        double[] schedule;
+        if (!araEnabled) {
+            schedule = new double[]{1.0};
+        } else if (w0 > 1.35) {
+            schedule = new double[]{w0, 1.35, 1.15, 1.0};
+        } else if (w0 > 1.15) {
+            schedule = new double[]{w0, 1.15, 1.0};
+        } else {
+            schedule = new double[]{w0, 1.0};
+        }
+        this.inconsEnabled = araEnabled;
+
+        openSet.insert(startId, heapKey(0.0, startH, schedule[0]));
 
         int numNodes = 0;
         int numMoves = 0;
         int numEmptyChunk = 0;
         int timeCheckInterval = 1 << 6;
         int pathingMaxChunkBorderFetch = Baritone.settings().pathingMaxChunkBorderFetch.value;
-        int searchIter = 1;
+        int searchIter = 0;
+        long refineDeadline = Long.MAX_VALUE;
+        boolean timedOut = false;
 
-        while (!openSet.isEmpty() && numEmptyChunk < pathingMaxChunkBorderFetch && !cancelRequested) {
-            if ((numNodes & (timeCheckInterval - 1)) == 0) {
-                numNodesCreated = arena.size();
-                long now = System.currentTimeMillis();
-                if (now - failureTimeoutTime >= 0 || (!failing && now - primaryTimeoutTime >= 0)) {
+        for (int passIdx = 0; passIdx < schedule.length; passIdx++) {
+            double weight = schedule[passIdx];
+            this.activeWeight = weight;
+            this.lastPassWeight = weight;
+            searchIter++;
+            this.activeSearchIter = searchIter;
+
+            while (!openSet.isEmpty() && numEmptyChunk < pathingMaxChunkBorderFetch && numNodes < maxNodes && !cancelRequested) {
+                if ((numNodes & (timeCheckInterval - 1)) == 0) {
+                    numNodesCreated = arena.size();
+                    long now = System.currentTimeMillis();
+                    if (incumbentGoalId == -1) {
+                        if (now - failureTimeoutTime >= 0 || (!failing && now - primaryTimeoutTime >= 0)) {
+                            timedOut = true;
+                            break;
+                        }
+                    } else {
+                        if (now - refineDeadline >= 0) {
+                            timedOut = true;
+                            break;
+                        }
+                    }
+                }
+                if (slowPath) {
+                    try {
+                        Thread.sleep(Baritone.settings().slowPathTimeDelayMS.value);
+                    } catch (InterruptedException ignored) {}
+                }
+
+                double poppedKey = openSet.peekMinKey();
+                int curId = openSet.removeLowestNodeId();
+                if (arena.isClosed(curId, searchIter)) {
+                    continue;
+                }
+                double curG = arena.g(curId);
+                double curH = arena.h(curId);
+                if (poppedKey > heapKey(curG, curH, weight) + STALE_EPS) {
+                    continue;
+                }
+
+                // Upper-bound pruning: pass at current weight is complete once f_w(current) >= f_w(incumbent)
+                if (incumbentGoalId != -1) {
+                    double poppedF = curG + weight * curH;
+                    double incumbentWeightedF = incumbentG + weight * incumbentH;
+                    if (poppedF >= incumbentWeightedF - minimumImprovement) {
+                        // Preserve curId for subsequent lower-weight passes if it can still improve the admissible bound
+                        if (curG + curH < incumbentF - minimumImprovement) {
+                            byte flags = arena.flags(curId);
+                            if ((flags & NodeArena.FLAG_IN_INCONS) == 0) {
+                                arena.setFlags(curId, (byte) (flags | NodeArena.FLAG_IN_INCONS));
+                                inconsList.add(curId);
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                arena.setClosed(curId, searchIter);
+                mostRecentNodeId = curId;
+                numNodes++;
+
+                int cx = arena.x(curId);
+                int cy = arena.y(curId);
+                int cz = arena.z(curId);
+
+                if (goal.isInGoal(cx, cy, cz)) {
+                    double candF = curG + curH;
+                    if (incumbentGoalId == -1 || candF < incumbentF - 1e-12) {
+                        incumbentGoalId = curId;
+                        incumbentG = curG;
+                        incumbentH = curH;
+                        incumbentF = candF;
+                        snapshotIncumbent(curId);
+                    }
+                    if (firstGoalNodesConsidered == -1) {
+                        firstGoalNodesConsidered = numNodes;
+                    }
+                    failing = false;
                     break;
                 }
-            }
-            if (slowPath) {
-                try {
-                    Thread.sleep(Baritone.settings().slowPathTimeDelayMS.value);
-                } catch (InterruptedException ignored) {}
-            }
 
-            double poppedKey = openSet.peekMinKey();
-            int curId = openSet.removeLowestNodeId();
-            if (arena.isClosed(curId, searchIter)) {
-                continue;
-            }
-            double curG = arena.g(curId);
-            double curH = arena.h(curId);
-            if (poppedKey > heapKey(curG, curH, 1.0) + STALE_EPS) {
-                continue;
+                this.currentNodeId = curId;
+                this.currentX = cx;
+                this.currentY = cy;
+                this.currentZ = cz;
+                this.currentG = curG;
+                this.currentPrevDir = arena.prevDir(curId);
+
+                long stats = MoveExpander.expandNode(calcContext, buf, cx, cy, cz, this);
+                numEmptyChunk += (int) (stats >>> 32);
+                numMoves += (int) stats;
             }
 
-            arena.setClosed(curId, searchIter);
-            mostRecentNodeId = curId;
-            numNodes++;
-
-            int cx = arena.x(curId);
-            int cy = arena.y(curId);
-            int cz = arena.z(curId);
-
-            if (goal.isInGoal(cx, cy, cz)) {
-                numNodesCreated = arena.size();
-                this.numNodesConsidered = numNodes;
-                this.numMovementsConsidered = numMoves;
-                logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMoves + " movements considered");
-                return Optional.of(Path.fromArena(realStart, arena, startId, curId, numNodes, goal, calcContext));
+            if (cancelRequested || timedOut || incumbentGoalId == -1) {
+                break;
+            }
+            if (weight <= 1.0 || passIdx + 1 >= schedule.length) {
+                break;
+            }
+            if (numEmptyChunk >= pathingMaxChunkBorderFetch || numNodes >= maxNodes) {
+                break;
             }
 
-            this.currentNodeId = curId;
-            this.currentX = cx;
-            this.currentY = cy;
-            this.currentZ = cz;
-            this.currentG = curG;
+            long now = System.currentTimeMillis();
+            if (refineDeadline == Long.MAX_VALUE) {
+                long firstElapsed = Math.max(1L, now - startTime);
+                long refineBudget = Math.min(effectivePrimary / 2, Math.max(25L, firstElapsed * 2));
+                refineDeadline = Math.min(primaryTimeoutTime, now + refineBudget);
+            }
+            if (now >= refineDeadline) {
+                break;
+            }
 
-            long stats = MoveExpander.expandNode(calcContext, buf, cx, cy, cz, this);
-            numEmptyChunk += (int) (stats >>> 32);
-            numMoves += (int) stats;
+            // Transition to next lower weight: merge remaining open nodes + INCONS, pruning by admissible bound
+            double nextWeight = schedule[passIdx + 1];
+            int openRawSize = openSet.size();
+            for (int i = 0; i < openRawSize; i++) {
+                int id = openSet.rawNodeId(i);
+                if (arena.isClosed(id, searchIter)) {
+                    continue;
+                }
+                double g = arena.g(id);
+                double h = arena.h(id);
+                if (openSet.rawKey(i) > heapKey(g, h, weight) + STALE_EPS) {
+                    continue;
+                }
+                byte flags = arena.flags(id);
+                if ((flags & (NodeArena.FLAG_IN_INCONS | NodeArena.FLAG_REBUILD_QUEUED)) != 0) {
+                    continue;
+                }
+                if (g + h >= incumbentF - minimumImprovement) {
+                    continue;
+                }
+                arena.setFlags(id, (byte) (flags | NodeArena.FLAG_REBUILD_QUEUED));
+                inconsList.add(id);
+            }
+            openSet.clear();
+
+            int totalCandidates = inconsList.size();
+            for (int i = 0; i < totalCandidates; i++) {
+                int id = inconsList.getInt(i);
+                byte flags = arena.flags(id);
+                arena.setFlags(id, (byte) (flags & ~(NodeArena.FLAG_IN_INCONS | NodeArena.FLAG_REBUILD_QUEUED)));
+                double g = arena.g(id);
+                double h = arena.h(id);
+                if (g + h < incumbentF - minimumImprovement) {
+                    openSet.appendRaw(id, heapKey(g, h, nextWeight));
+                }
+            }
+            inconsList.clear();
+
+            if (openSet.isEmpty()) {
+                this.lastPassWeight = 1.0;
+                break;
+            }
+            openSet.heapify();
         }
 
         numNodesCreated = arena.size();
         this.numNodesConsidered = numNodes;
         this.numMovementsConsidered = numMoves;
+        this.finalIncumbentCost = incumbentG;
+
         if (cancelRequested) {
             return Optional.empty();
+        }
+        if (incumbentGoalId != -1) {
+            logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMoves + " movements considered");
+            return Optional.of(Path.fromSnapshot(
+                    realStart, startX, startY, startZ,
+                    snapX, snapY, snapZ, snapG, snapMoveOrd, snapLen,
+                    numNodes, goal, calcContext
+            ));
         }
         System.out.println(numMoves + " movements considered");
         System.out.println("Open set size: " + openSet.size());
@@ -179,6 +353,33 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
             logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMoves + " movements considered");
         }
         return result;
+    }
+
+    private void snapshotIncumbent(int goalId) {
+        IntArrayList rev = new IntArrayList(64);
+        int cur = goalId;
+        while (cur != -1) {
+            rev.add(cur);
+            cur = arena.prevId(cur);
+        }
+        int len = rev.size();
+        if (snapX == null || snapX.length < len) {
+            int cap = Math.max(len, 64);
+            snapX = new int[cap];
+            snapY = new int[cap];
+            snapZ = new int[cap];
+            snapG = new double[cap];
+            snapMoveOrd = new byte[cap];
+        }
+        for (int i = 0; i < len; i++) {
+            int id = rev.getInt(len - 1 - i);
+            snapX[i] = arena.x(id);
+            snapY[i] = arena.y(id);
+            snapZ[i] = arena.z(id);
+            snapG[i] = arena.g(id);
+            snapMoveOrd[i] = arena.moveOrd(id);
+        }
+        snapLen = len;
     }
 
     @Override
@@ -203,12 +404,33 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
             actionCost *= fav;
         }
 
+        if (turnPenalty > 0.0 && outDir >= 0 && currentPrevDir >= 0 && currentPrevDir != outDir) {
+            int diff = Math.abs(outDir - currentPrevDir);
+            if (diff > 4) {
+                diff = 8 - diff;
+            }
+            actionCost += turnPenalty * (diff == 1 ? 0.5 : 1.0);
+        }
+
         double tentativeG = currentG + actionCost;
         if (arena.g(neighborId) - tentativeG > minimumImprovement) {
             arena.relax(neighborId, currentNodeId, tentativeG, moveOrd, outDir);
-            arena.setClosed(neighborId, 0); // allow re-opening on non-consistent heuristics
             double neighborH = arena.h(neighborId);
-            activeOpenSet.insert(neighborId, heapKey(tentativeG, neighborH, 1.0));
+
+            if (inconsEnabled && arena.isClosed(neighborId, activeSearchIter)) {
+                byte flags = arena.flags(neighborId);
+                if ((flags & NodeArena.FLAG_IN_INCONS) == 0) {
+                    arena.setFlags(neighborId, (byte) (flags | NodeArena.FLAG_IN_INCONS));
+                    activeInconsList.add(neighborId);
+                }
+            } else {
+                if (!inconsEnabled) {
+                    arena.setClosed(neighborId, 0);
+                }
+                if (incumbentGoalId == -1 || tentativeG + neighborH < incumbentF - minimumImprovement) {
+                    activeOpenSet.insert(neighborId, heapKey(tentativeG, neighborH, activeWeight));
+                }
+            }
 
             double[] bestH = this.bestHeuristicSoFar;
             for (int i = 0; i < COEFFICIENTS.length; i++) {

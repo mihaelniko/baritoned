@@ -22,13 +22,15 @@ import baritone.api.utils.SettingsUtil;
 import baritone.api.utils.interfaces.IGoalRenderPos;
 import net.minecraft.core.BlockPos;
 
+import java.util.function.LongConsumer;
+
 /**
  * Useful if the goal is just to mine a block. This goal will be satisfied if the specified
  * {@link BlockPos} is at to or above the specified position for this goal.
  *
  * @author leijurv
  */
-public class GoalTwoBlocks implements Goal, IGoalRenderPos {
+public class GoalTwoBlocks implements Goal, IGoalRenderPos, ISpatialGoal {
 
     /**
      * The X block position of this goal
@@ -71,6 +73,52 @@ public class GoalTwoBlocks implements Goal, IGoalRenderPos {
     @Override
     public BlockPos getGoalPos() {
         return new BlockPos(x, y, z);
+    }
+
+    @Override
+    public int spatialMinX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMaxX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMinY() {
+        return y - 1;
+    }
+
+    @Override
+    public int spatialMaxY() {
+        return y;
+    }
+
+    @Override
+    public int spatialMinZ() {
+        return z;
+    }
+
+    @Override
+    public int spatialMaxZ() {
+        return z;
+    }
+
+    @Override
+    public int exactGoalPointEstimate() {
+        return 2;
+    }
+
+    @Override
+    public void forEachExactGoalPoint(LongConsumer serializedPosConsumer) {
+        serializedPosConsumer.accept(BetterBlockPos.serializeToLong(x, y, z));
+        serializedPosConsumer.accept(BetterBlockPos.serializeToLong(x, y - 1, z));
+    }
+
+    @Override
+    public boolean isSpatialIndexable() {
+        return getClass() == GoalTwoBlocks.class;
     }
 
     @Override

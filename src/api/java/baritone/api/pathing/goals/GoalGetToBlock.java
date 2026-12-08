@@ -22,13 +22,20 @@ import baritone.api.utils.SettingsUtil;
 import baritone.api.utils.interfaces.IGoalRenderPos;
 import net.minecraft.core.BlockPos;
 
+import java.util.function.LongConsumer;
 
 /**
  * Don't get into the block, but get directly adjacent to it. Useful for chests.
  *
  * @author avecowa
  */
-public class GoalGetToBlock implements Goal, IGoalRenderPos {
+public class GoalGetToBlock implements Goal, IGoalRenderPos, ISpatialGoal {
+
+    private static final int[][] CANDIDATE_OFFSETS = {
+            {0, 0, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0},
+            {0, -1, 1}, {0, -1, -1}, {1, -1, 0}, {-1, -1, 0},
+            {0, 1, 0}, {0, -1, 0}, {0, -2, 0}
+    };
 
     public final int x;
     public final int y;
@@ -43,6 +50,58 @@ public class GoalGetToBlock implements Goal, IGoalRenderPos {
     @Override
     public BlockPos getGoalPos() {
         return new BlockPos(x, y, z);
+    }
+
+    @Override
+    public int spatialMinX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMaxX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMinY() {
+        return y - 1;
+    }
+
+    @Override
+    public int spatialMaxY() {
+        return y;
+    }
+
+    @Override
+    public int spatialMinZ() {
+        return z;
+    }
+
+    @Override
+    public int spatialMaxZ() {
+        return z;
+    }
+
+    @Override
+    public int exactGoalPointEstimate() {
+        return CANDIDATE_OFFSETS.length;
+    }
+
+    @Override
+    public void forEachExactGoalPoint(LongConsumer serializedPosConsumer) {
+        for (int[] off : CANDIDATE_OFFSETS) {
+            int px = x + off[0];
+            int py = y + off[1];
+            int pz = z + off[2];
+            if (isInGoal(px, py, pz)) {
+                serializedPosConsumer.accept(BetterBlockPos.serializeToLong(px, py, pz));
+            }
+        }
+    }
+
+    @Override
+    public boolean isSpatialIndexable() {
+        return getClass() == GoalGetToBlock.class;
     }
 
     @Override

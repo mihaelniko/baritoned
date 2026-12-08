@@ -24,7 +24,7 @@ import it.unimi.dsi.fastutil.doubles.DoubleIterator;
 import it.unimi.dsi.fastutil.doubles.DoubleOpenHashSet;
 import net.minecraft.core.BlockPos;
 
-public class GoalNear implements Goal, IGoalRenderPos {
+public class GoalNear implements Goal, IGoalRenderPos, ISpatialGoal {
 
     private final int x;
     private final int y;
@@ -85,6 +85,46 @@ public class GoalNear implements Goal, IGoalRenderPos {
     @Override
     public BlockPos getGoalPos() {
         return new BlockPos(x, y, z);
+    }
+
+    @Override
+    public int spatialMinX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMaxX() {
+        return x;
+    }
+
+    @Override
+    public int spatialMinY() {
+        return y;
+    }
+
+    @Override
+    public int spatialMaxY() {
+        return y;
+    }
+
+    @Override
+    public int spatialMinZ() {
+        return z;
+    }
+
+    @Override
+    public int spatialMaxZ() {
+        return z;
+    }
+
+    @Override
+    public int spatialMaxRadiusSq() {
+        return rangeSq;
+    }
+
+    @Override
+    public boolean isSpatialIndexable() {
+        return getClass() == GoalNear.class;
     }
 
     @Override

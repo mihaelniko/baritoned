@@ -1627,6 +1627,23 @@ public final class Settings {
     public final Setting<Boolean> allowWalkOnMagmaBlocks = new Setting<>(false);
 
     /**
+     * Use Anytime Repairing A* (ARA*) for ground pathfinding: start with an inflated heuristic weight
+     * for low first-path latency and refine toward optimal (w = 1.0) within the adaptive refinement budget.
+     */
+    public final Setting<Boolean> useAraStar = new Setting<>(true);
+
+    /**
+     * Initial heuristic inflation weight used by ARA* when {@link #useAraStar} is enabled.
+     */
+    public final Setting<Double> araInitialWeight = new Setting<>(1.75);
+
+    /**
+     * Penalty in ticks for changing horizontal movement heading (0.5x for 45 degree turns, 1.0x for >= 90 degree turns).
+     * Set to 0.0 to disable.
+     */
+    public final Setting<Double> turnPenalty = new Setting<>(0.2);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

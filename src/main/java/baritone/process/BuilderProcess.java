@@ -837,6 +837,11 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         }
 
         @Override
+        public boolean isSpatialIndexable() {
+            return getClass() == GoalBreak.class;
+        }
+
+        @Override
         public String toString() {
             return String.format(
                     "GoalBreak{x=%s,y=%s,z=%s}",
@@ -917,6 +922,16 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         }
 
         @Override
+        public double spatialHeuristicBias() {
+            return this.y * 100.0;
+        }
+
+        @Override
+        public boolean isSpatialIndexable() {
+            return getClass() == GoalAdjacent.class;
+        }
+
+        @Override
         public boolean equals(Object o) {
             if (!super.equals(o)) {
                 return false;
@@ -957,6 +972,16 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         public double heuristic(int x, int y, int z) {
             // prioritize lower y coordinates
             return this.y * 100 + super.heuristic(x, y, z);
+        }
+
+        @Override
+        public double spatialHeuristicBias() {
+            return this.y * 100.0;
+        }
+
+        @Override
+        public boolean isSpatialIndexable() {
+            return getClass() == GoalPlace.class;
         }
 
         @Override

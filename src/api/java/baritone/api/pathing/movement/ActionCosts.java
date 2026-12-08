@@ -90,11 +90,11 @@ public interface ActionCosts {
             return 0; // Avoid 0/0 NaN
         }
         double tmpDistance = distance;
-        int tickCount = 0;
+        int tickCount = 1;
         while (true) {
             double fallDistance = velocity(tickCount);
             if (tmpDistance <= fallDistance) {
-                return tickCount + tmpDistance / fallDistance;
+                return (tickCount - 1) + tmpDistance / fallDistance;
             }
             tmpDistance -= fallDistance;
             tickCount++;
