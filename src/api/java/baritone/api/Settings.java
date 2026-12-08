@@ -1644,6 +1644,28 @@ public final class Settings {
     public final Setting<Double> turnPenalty = new Setting<>(0.2);
 
     /**
+     * Attempt a fast asynchronous bounded local detour when an obstacle blocks or spikes the cost of a path
+     * instead of immediately discarding the entire path and running a full replan.
+     */
+    public final Setting<Boolean> localRepairEnabled = new Setting<>(true);
+
+    /**
+     * Maximum number of nodes expanded during a bounded local obstacle repair search.
+     */
+    public final Setting<Integer> localRepairMaxNodes = new Setting<>(6000);
+
+    /**
+     * Timeout in milliseconds for a bounded local obstacle repair search before falling back to a full replan.
+     */
+    public final Setting<Long> localRepairTimeoutMS = new Setting<>(40L);
+
+    /**
+     * Maximum consecutive ticks in RUNNING state without meaningful movement or progress toward the movement destination
+     * before triggering local repair / cancellation. Set to 0 to disable.
+     */
+    public final Setting<Integer> stuckWatchdogTicks = new Setting<>(25);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

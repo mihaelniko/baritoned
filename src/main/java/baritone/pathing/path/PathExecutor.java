@@ -32,6 +32,8 @@ import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.pathing.movement.movements.*;
 import baritone.utils.BlockStateInterface;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.phys.Vec3;
@@ -57,6 +59,7 @@ public class PathExecutor implements IPathExecutor, Helper {
      * @see <a href="https://i.imgur.com/5s5GLnI.png"></a>
      */
     private static final double MAX_TICKS_AWAY = 200;
+    private static final int MAX_SELF_MODIFIED_BLOCKS = 256;
 
     private final IPath path;
     private int pathPosition;
@@ -70,6 +73,13 @@ public class PathExecutor implements IPathExecutor, Helper {
     private HashSet<BlockPos> toPlace = new HashSet<>();
     private HashSet<BlockPos> toWalkInto = new HashSet<>();
 
+    private final LongOpenHashSet selfModifiedBlocks = new LongOpenHashSet();
+    private final LongArrayFIFOQueue selfModifiedOrder = new LongArrayFIFOQueue();
+
+    private Vec3 stuckAnchor;
+    private double bestDistToDestSq = Double.POSITIVE_INFINITY;
+    private int ticksStuckRunning;
+
     private final PathingBehavior behavior;
     private final IPlayerContext ctx;
 
@@ -78,7 +88,7 @@ public class PathExecutor implements IPathExecutor, Helper {
 
     public PathExecutor(PathingBehavior behavior, IPath path) {
         this.behavior = behavior;
-        this.ctx = behavior.ctx;
+        this.ctx = behavior == null ? null : behavior.ctx;
         this.path = path;
         this.pathPosition = 0;
     }
@@ -121,6 +131,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                         logDebug("Skipping forward " + (i - pathPosition) + " steps, to " + i);
                     }
                     //System.out.println("Double skip sundae");
+                    recordCompletedRange(pathPosition, i - 1);
                     pathPosition = i - 1;
                     onChangeInPathPosition();
                     onTick();
@@ -146,12 +157,12 @@ public class PathExecutor implements IPathExecutor, Helper {
             return false;
         }
         //long start = System.nanoTime() / 1000000L;
-        BlockStateInterface bsi = new BlockStateInterface(ctx);
-        for (int i = pathPosition - 10; i < pathPosition + 10; i++) {
-            if (i < 0 || i >= path.movements().size()) {
+        BlockStateInterface bsi = behavior.baritone.bsi != null ? behavior.baritone.bsi : new BlockStateInterface(ctx);
+        for (int i = pathPosition, end = Math.min(path.movements().size(), pathPosition + 12); i < end; i++) {
+            Movement m = (Movement) path.movements().get(i);
+            if (m.toBreakAll().length == 0 && m.getPositionToPlace() == null) {
                 continue;
             }
-            Movement m = (Movement) path.movements().get(i);
             List<BlockPos> prevBreak = m.toBreak(bsi);
             List<BlockPos> prevPlace = m.toPlace(bsi);
             List<BlockPos> prevWalkInto = m.toWalkInto(bsi);
@@ -166,6 +177,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 recalcBP = true;
             }
         }
+        boolean bpChangedThisTick = recalcBP;
         if (recalcBP) {
             HashSet<BlockPos> newBreak = new HashSet<>();
             HashSet<BlockPos> newPlace = new HashSet<>();
@@ -200,23 +212,18 @@ public class PathExecutor implements IPathExecutor, Helper {
             currentMovementOriginalCostEstimate = movement.getCost();
             for (int i = 1; i < Baritone.settings().costVerificationLookahead.value && pathPosition + i < path.length() - 1; i++) {
                 if (((Movement) path.movements().get(pathPosition + i)).calculateCost(behavior.secretInternalGetCalculationContext()) >= ActionCosts.COST_INF && canCancel) {
-                    logDebug("Something has changed in the world and a future movement has become impossible. Cancelling.");
-                    cancel();
+                    handleObstacleOrCancel(pathPosition + i, "Something has changed in the world and a future movement has become impossible.");
                     return true;
                 }
             }
         }
         double currentCost = movement.recalculateCost(behavior.secretInternalGetCalculationContext());
         if (currentCost >= ActionCosts.COST_INF && canCancel) {
-            logDebug("Something has changed in the world and this movement has become impossible. Cancelling.");
-            cancel();
+            handleObstacleOrCancel(pathPosition, "Something has changed in the world and this movement has become impossible.");
             return true;
         }
-        if (!movement.calculatedWhileLoaded() && currentCost - currentMovementOriginalCostEstimate > Baritone.settings().maxCostIncrease.value && canCancel) {
-            // don't do this if the movement was calculated while loaded
-            // that means that this isn't a cache error, it's just part of the path interfering with a later part
-            logDebug("Original cost " + currentMovementOriginalCostEstimate + " current cost " + currentCost + ". Cancelling.");
-            cancel();
+        if (shouldTriggerMaxCostIncrease(movement, currentCost, currentMovementOriginalCostEstimate, canCancel)) {
+            handleObstacleOrCancel(pathPosition, "Original cost " + currentMovementOriginalCostEstimate + " current cost " + currentCost);
             return true;
         }
         if (shouldPause()) {
@@ -232,6 +239,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         }
         if (movementStatus == SUCCESS) {
             //System.out.println("Movement done, next path");
+            recordSelfModifiedMovement(movement);
             pathPosition++;
             onChangeInPathPosition();
             return onTick();
@@ -239,6 +247,15 @@ public class PathExecutor implements IPathExecutor, Helper {
             sprintNextTick = shouldSprintNextTick();
             if (!sprintNextTick) {
                 ctx.player().setSprinting(false); // letting go of control doesn't make you stop sprinting actually
+            }
+            if (flight == null && tickStuckWatchdog(movementStatus, bpChangedThisTick, ctx.player().position(), movement.getDest(), Baritone.settings().stuckWatchdogTicks.value)) {
+                if (canCancel) {
+                    handleObstacleOrCancel(pathPosition, "Stuck watchdog triggered after " + ticksStuckRunning + " running ticks");
+                } else {
+                    logDebug("Stuck watchdog triggered after " + ticksStuckRunning + " running ticks. Cancelling.");
+                    cancel();
+                }
+                return true;
             }
             ticksOnCurrent++;
             if (ticksOnCurrent > currentMovementOriginalCostEstimate + Baritone.settings().movementTimeoutTicks.value) {
@@ -255,18 +272,60 @@ public class PathExecutor implements IPathExecutor, Helper {
     }
 
     private Pair<Double, BlockPos> closestPathPos(IPath path) {
-        double best = -1;
+        List<IMovement> moves = path.movements();
+        int size = moves.size();
+        if (size == 0) {
+            return new Pair<>(-1.0, null);
+        }
+        Vec3 playerPos = ctx.player().position();
+        double px = playerPos.x;
+        double py = playerPos.y;
+        double pz = playerPos.z;
+        double bestSq = Double.POSITIVE_INFINITY;
         BlockPos bestPos = null;
-        for (IMovement movement : path.movements()) {
-            for (BlockPos pos : ((Movement) movement).getValidPositions()) {
-                double dist = VecUtils.entityDistanceToCenter(ctx.player(), pos);
-                if (dist < best || best == -1) {
-                    best = dist;
+
+        int winStart = Math.max(0, pathPosition - 4);
+        int winEnd = Math.min(size - 1, pathPosition + 8);
+        for (int i = winStart; i <= winEnd; i++) {
+            for (BlockPos pos : ((Movement) moves.get(i)).getValidPositions()) {
+                double dx = pos.getX() + 0.5 - px;
+                double dy = pos.getY() + 0.5 - py;
+                double dz = pos.getZ() + 0.5 - pz;
+                double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq < bestSq) {
+                    bestSq = distSq;
                     bestPos = pos;
                 }
             }
         }
-        return new Pair<>(best, bestPos);
+        if (bestSq <= MAX_DIST_FROM_PATH * MAX_DIST_FROM_PATH) {
+            return new Pair<>(Math.sqrt(bestSq), bestPos);
+        }
+        for (int i = 0; i < winStart; i++) {
+            for (BlockPos pos : ((Movement) moves.get(i)).getValidPositions()) {
+                double dx = pos.getX() + 0.5 - px;
+                double dy = pos.getY() + 0.5 - py;
+                double dz = pos.getZ() + 0.5 - pz;
+                double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq < bestSq) {
+                    bestSq = distSq;
+                    bestPos = pos;
+                }
+            }
+        }
+        for (int i = winEnd + 1; i < size; i++) {
+            for (BlockPos pos : ((Movement) moves.get(i)).getValidPositions()) {
+                double dx = pos.getX() + 0.5 - px;
+                double dy = pos.getY() + 0.5 - py;
+                double dz = pos.getZ() + 0.5 - pz;
+                double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq < bestSq) {
+                    bestSq = distSq;
+                    bestPos = pos;
+                }
+            }
+        }
+        return new Pair<>(bestPos == null ? -1.0 : Math.sqrt(bestSq), bestPos);
     }
 
     private boolean shouldPause() {
@@ -288,18 +347,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         if (!path.movements().get(pathPosition).safeToCancel()) {
             return false;
         }
-        Optional<IPath> currentBest = current.get().bestPathSoFar();
-        if (!currentBest.isPresent()) {
-            return false;
-        }
-        List<BetterBlockPos> positions = currentBest.get().positions();
-        if (positions.size() < 3) {
-            return false; // not long enough yet to justify pausing, its far from certain we'll actually take this route
-        }
-        // the first block of the next path will always overlap
-        // no need to pause our very last movement when it would have otherwise cleanly exited with MovementStatus SUCCESS
-        positions = positions.subList(1, positions.size());
-        return positions.contains(ctx.playerFeet());
+        return current.get().bestPathContains(ctx.playerFeet(), true, 3);
     }
 
     private boolean possiblyOffPath(Pair<Double, BlockPos> status, double leniency) {
@@ -369,6 +417,7 @@ public class PathExecutor implements IPathExecutor, Helper {
             if (next instanceof MovementAscend && sprintableAscend(ctx, (MovementTraverse) current, (MovementAscend) next, path.movements().get(pathPosition + 2))) {
                 if (skipNow(ctx, current)) {
                     logDebug("Skipping traverse to straight ascend");
+                    recordSelfModifiedMovement((Movement) current);
                     pathPosition++;
                     onChangeInPathPosition();
                     onTick();
@@ -420,6 +469,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 IMovement next = path.movements().get(pathPosition + 1);
                 if (next instanceof MovementAscend && current.getDirection().above().equals(next.getDirection().below())) {
                     // a descend then an ascend in the same direction
+                    recordSelfModifiedMovement((Movement) current);
                     pathPosition++;
                     onChangeInPathPosition();
                     onTick();
@@ -437,6 +487,7 @@ public class PathExecutor implements IPathExecutor, Helper {
 
                     }
                     if (ctx.playerFeet().equals(current.getDest())) {
+                        recordSelfModifiedMovement((Movement) current);
                         pathPosition++;
                         onChangeInPathPosition();
                         onTick();
@@ -473,7 +524,9 @@ public class PathExecutor implements IPathExecutor, Helper {
                             current.getSrc(), fallDest));
                 }
                 if (ctx.playerFeet().equals(fallDest)) {
-                    pathPosition = path.positions().indexOf(fallDest);
+                    int newPos = path.positions().indexOf(fallDest);
+                    recordCompletedRange(pathPosition, newPos);
+                    pathPosition = newPos;
                     onChangeInPathPosition();
                     onTick();
                     return true;
@@ -513,6 +566,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         // anywhere else and the usual valid positions / off path recovery takes it from here
         for (int i = pathPosition; i < Math.min(path.movements().size(), pathPosition + flight.floors.length); i++) {
             if (((Movement) path.movements().get(i)).getValidPositions().contains(ctx.playerFeet())) {
+                recordCompletedRange(pathPosition, i);
                 pathPosition = i;
                 break;
             }
@@ -709,6 +763,152 @@ public class PathExecutor implements IPathExecutor, Helper {
     private void onChangeInPathPosition() {
         clearKeys();
         ticksOnCurrent = 0;
+        recalcBP = true;
+        stuckAnchor = null;
+        bestDistToDestSq = Double.POSITIVE_INFINITY;
+        ticksStuckRunning = 0;
+    }
+
+    private void handleObstacleOrCancel(int brokenIdx, String reason) {
+        if (Baritone.settings().localRepairEnabled.value
+                && brokenIdx < path.length() - 1
+                && behavior.requestLocalRepair(this, brokenIdx)) {
+            clearKeys();
+            behavior.baritone.getInputOverrideHandler().getBlockBreakHelper().stopBreakingBlock();
+            return;
+        }
+        logDebug(reason + ". Cancelling.");
+        cancel();
+    }
+
+    private void recordCompletedRange(int fromInclusive, int toExclusive) {
+        int limit = Math.min(toExclusive, path.movements().size());
+        for (int j = Math.max(0, fromInclusive); j < limit; j++) {
+            recordSelfModifiedMovement((Movement) path.movements().get(j));
+        }
+    }
+
+    void recordSelfModifiedMovement(Movement m) {
+        if (m == null) {
+            return;
+        }
+        for (BlockPos bp : m.toBreakAll()) {
+            recordSelfModifiedBlock(bp);
+        }
+        recordSelfModifiedBlock(m.getPositionToPlace());
+    }
+
+    void recordSelfModifiedBlock(BlockPos pos) {
+        if (pos == null) {
+            return;
+        }
+        long key = BetterBlockPos.serializeToLong(pos.getX(), pos.getY(), pos.getZ());
+        if (selfModifiedBlocks.add(key)) {
+            selfModifiedOrder.enqueue(key);
+            if (selfModifiedOrder.size() > MAX_SELF_MODIFIED_BLOCKS) {
+                long oldest = selfModifiedOrder.dequeueLong();
+                selfModifiedBlocks.remove(oldest);
+            }
+        }
+    }
+
+    boolean isSelfModified(Movement m) {
+        if (selfModifiedBlocks.isEmpty() || m == null) {
+            return false;
+        }
+        for (BlockPos bp : m.toBreakAll()) {
+            if (containsSelfModified(bp)) {
+                return true;
+            }
+        }
+        if (containsSelfModified(m.getPositionToPlace())) {
+            return true;
+        }
+        BetterBlockPos src = m.getSrc();
+        if (src != null && selfModifiedBlocks.contains(BetterBlockPos.serializeToLong(src.x, src.y - 1, src.z))) {
+            return true;
+        }
+        BetterBlockPos dest = m.getDest();
+        return dest != null && selfModifiedBlocks.contains(BetterBlockPos.serializeToLong(dest.x, dest.y - 1, dest.z));
+    }
+
+    private boolean containsSelfModified(BlockPos pos) {
+        return pos != null && selfModifiedBlocks.contains(BetterBlockPos.serializeToLong(pos.getX(), pos.getY(), pos.getZ()));
+    }
+
+    boolean shouldTriggerMaxCostIncrease(Movement movement, double currentCost, double originalCostEstimate, boolean canCancel) {
+        return currentCost - originalCostEstimate > Baritone.settings().maxCostIncrease.value
+                && canCancel
+                && (!movement.calculatedWhileLoaded() || !isSelfModified(movement));
+    }
+
+    int selfModifiedCount() {
+        return selfModifiedBlocks.size();
+    }
+
+    private void copySelfModifiedFrom(PathExecutor other) {
+        int n = other.selfModifiedOrder.size();
+        for (int i = 0; i < n; i++) {
+            long key = other.selfModifiedOrder.dequeueLong();
+            other.selfModifiedOrder.enqueue(key);
+            if (this.selfModifiedBlocks.add(key)) {
+                this.selfModifiedOrder.enqueue(key);
+            }
+        }
+    }
+
+    boolean tickStuckWatchdog(MovementStatus status, boolean bpChangedThisTick, Vec3 playerPos, BetterBlockPos dest, int thresholdTicks) {
+        if (thresholdTicks <= 0 || status != RUNNING || bpChangedThisTick) {
+            ticksStuckRunning = 0;
+            return false;
+        }
+        double dx = playerPos.x - (dest.x + 0.5);
+        double dy = playerPos.y - (dest.y + 0.5);
+        double dz = playerPos.z - (dest.z + 0.5);
+        double distToDestSq = dx * dx + dy * dy + dz * dz;
+        if (stuckAnchor == null) {
+            stuckAnchor = playerPos;
+            bestDistToDestSq = distToDestSq;
+            ticksStuckRunning = 0;
+            return false;
+        }
+        boolean progressed = false;
+        if (playerPos.distanceToSqr(stuckAnchor) >= 0.0225) { // >= 0.15 blocks
+            stuckAnchor = playerPos;
+            progressed = true;
+        }
+        if (distToDestSq < bestDistToDestSq) {
+            double improvedThreshold = Math.max(0.0, Math.sqrt(bestDistToDestSq) - 0.10);
+            if (distToDestSq <= improvedThreshold * improvedThreshold) {
+                bestDistToDestSq = distToDestSq;
+                progressed = true;
+            }
+        }
+        if (progressed) {
+            ticksStuckRunning = 0;
+            return false;
+        }
+        ticksStuckRunning++;
+        return ticksStuckRunning > thresholdTicks;
+    }
+
+    int getTicksStuckRunning() {
+        return ticksStuckRunning;
+    }
+
+    /**
+     * Thread-safe failure marker invoked from async local repair fallback without calling client APIs off the main thread.
+     */
+    public void markFailed() {
+        pathPosition = path.length() + 3;
+        failed = true;
+    }
+
+    public PathExecutor replaceWithRepairedPath(IPath repairedPath, int startPosIdx) {
+        PathExecutor ret = new PathExecutor(behavior, repairedPath);
+        ret.pathPosition = startPosIdx;
+        ret.copySelfModifiedFrom(this);
+        return ret;
     }
 
     private void clearKeys() {
@@ -744,6 +944,10 @@ public class PathExecutor implements IPathExecutor, Helper {
             ret.costEstimateIndex = costEstimateIndex;
             ret.ticksOnCurrent = ticksOnCurrent;
             ret.flight = flight; // a new path showing up doesn't make us any less airborne
+            ret.stuckAnchor = stuckAnchor;
+            ret.bestDistToDestSq = bestDistToDestSq;
+            ret.ticksStuckRunning = ticksStuckRunning;
+            ret.copySelfModifiedFrom(this);
             return ret;
         }).orElseGet(this::cutIfTooLong); // dont actually call cutIfTooLong every tick if we won't actually use it, use a method reference
     }
@@ -766,6 +970,10 @@ public class PathExecutor implements IPathExecutor, Helper {
             }
             ret.ticksOnCurrent = ticksOnCurrent;
             ret.flight = flight;
+            ret.stuckAnchor = stuckAnchor;
+            ret.bestDistToDestSq = bestDistToDestSq;
+            ret.ticksStuckRunning = ticksStuckRunning;
+            ret.copySelfModifiedFrom(this);
             return ret;
         }
         return this;

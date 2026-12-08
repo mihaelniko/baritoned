@@ -32,7 +32,9 @@ import baritone.pathing.calc.AStarPathFinder;
 import baritone.pathing.calc.AbstractNodeCostSearch;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
+import baritone.pathing.path.LocalRejoinGoal;
 import baritone.pathing.path.PathExecutor;
+import baritone.pathing.path.SplicedPath;
 import baritone.utils.PathRenderer;
 import baritone.utils.PathingCommandContext;
 import baritone.utils.pathing.Favoring;
@@ -56,6 +58,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
 
     /*eta*/
     private int ticksElapsedSoFar;
+    private int totalTicksElapsed;
     private BetterBlockPos startPosition;
 
     private boolean safeToCancel;
@@ -66,6 +69,12 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
     private boolean calcFailedLastTick;
 
     private volatile AbstractNodeCostSearch inProgress;
+    private volatile AbstractNodeCostSearch repairInProgress;
+    private final int[] repairAttemptTicks = new int[2];
+    private int repairAttemptCount;
+    private static final int LOCAL_REPAIR_THRASH_WINDOW_TICKS = 40;
+    private static final int LOCAL_REPAIR_REJOIN_WINDOW = 16;
+
     private final Object pathCalcLock = new Object();
 
     private final Object pathPlanLock = new Object();
@@ -106,6 +115,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         baritone.getPathingControlManager().preTick();
         tickPath();
         ticksElapsedSoFar++;
+        totalTicksElapsed++;
         dispatchEvents();
     }
 
@@ -139,15 +149,20 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
                     // we are calculating
                     // are we calculating the right thing though? 🤔
                     BetterBlockPos calcFrom = inProgress.getStart();
-                    Optional<IPath> currentBest = inProgress.bestPathSoFar();
+                    BetterBlockPos feet = ctx.playerFeet();
                     if ((current == null || !current.getPath().getDest().equals(calcFrom)) // if current ends in inProgress's start, then we're ok
-                            && !calcFrom.equals(ctx.playerFeet()) && !calcFrom.equals(expectedSegmentStart) // if current starts in our playerFeet or pathStart, then we're ok
-                            && (!currentBest.isPresent() || (!currentBest.get().positions().contains(ctx.playerFeet()) && !currentBest.get().positions().contains(expectedSegmentStart))) // if
+                            && !calcFrom.equals(feet) && !calcFrom.equals(expectedSegmentStart) // if current starts in our playerFeet or pathStart, then we're ok
+                            && !inProgress.bestPathContains(feet) && !inProgress.bestPathContains(expectedSegmentStart)
                     ) {
                         // when it was *just* started, currentBest will be empty so we need to also check calcFrom since that's always present
                         inProgress.cancel(); // cancellation doesn't dispatch any events
                     }
                 }
+            }
+            if (repairInProgress != null) {
+                baritone.getInputOverrideHandler().clearAllKeys();
+                safeToCancel = true;
+                return;
             }
             if (current == null) {
                 return;
@@ -358,6 +373,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
     public void softCancelIfSafe() {
         synchronized (pathPlanLock) {
             getInProgress().ifPresent(AbstractNodeCostSearch::cancel); // only cancel ours
+            cancelRepairLocked();
             if (!isSafeToCancel()) {
                 return;
             }
@@ -373,6 +389,7 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         queuePathEvent(PathEvent.CANCELED);
         synchronized (pathPlanLock) {
             getInProgress().ifPresent(AbstractNodeCostSearch::cancel);
+            cancelRepairLocked();
             if (current != null) {
                 current = null;
                 next = null;
@@ -388,6 +405,110 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
         secretInternalSegmentCancel();
         synchronized (pathCalcLock) {
             inProgress = null;
+        }
+        synchronized (pathPlanLock) {
+            cancelRepairLocked();
+        }
+    }
+
+    private void cancelRepairLocked() {
+        AbstractNodeCostSearch repair = repairInProgress;
+        if (repair != null) {
+            repair.cancel();
+            repairInProgress = null;
+        }
+    }
+
+    private boolean isRepairThrottled() {
+        int recent = 0;
+        for (int i = 0; i < repairAttemptCount; i++) {
+            int delta = totalTicksElapsed - repairAttemptTicks[i];
+            if (delta >= 0 && delta < LOCAL_REPAIR_THRASH_WINDOW_TICKS) {
+                recent++;
+            }
+        }
+        return recent >= 2;
+    }
+
+    private void recordRepairAttempt() {
+        if (repairAttemptCount < repairAttemptTicks.length) {
+            repairAttemptTicks[repairAttemptCount++] = totalTicksElapsed;
+        } else {
+            repairAttemptTicks[0] = repairAttemptTicks[1];
+            repairAttemptTicks[1] = totalTicksElapsed;
+        }
+    }
+
+    /**
+     * Dispatches a bounded asynchronous local repair search around {@code brokenIdx} on {@link Baritone#getExecutor()}.
+     * Returns {@code true} if the caller should pause cleanly while repair runs, or {@code false} to fall back to full cancel/replan.
+     */
+    public boolean requestLocalRepair(PathExecutor exec, int brokenIdx) {
+        synchronized (pathPlanLock) {
+            if (repairInProgress != null) {
+                return true;
+            }
+            if (this.context != null && this.context.getClass() != CalculationContext.class) {
+                return false;
+            }
+            if (exec == null || current != exec) {
+                return false;
+            }
+            IPath execPath = exec.getPath();
+            int startIdx = exec.getPosition();
+            if (startIdx < 0 || startIdx >= execPath.length() - 1 || brokenIdx < startIdx || brokenIdx >= execPath.length() - 1) {
+                return false;
+            }
+            if (isRepairThrottled()) {
+                return false;
+            }
+            recordRepairAttempt();
+
+            int rejoinStart = Math.min(brokenIdx + 1, execPath.length() - 1);
+            int rejoinEnd = Math.min(brokenIdx + LOCAL_REPAIR_REJOIN_WINDOW, execPath.length() - 1);
+            BetterBlockPos startPos = execPath.positions().get(startIdx);
+            LocalRejoinGoal rejoinGoal = new LocalRejoinGoal(execPath, rejoinStart, rejoinEnd);
+            CalculationContext repairCtx = new CalculationContext(baritone, true);
+            Favoring repairFavoring = new Favoring(ctx, null, repairCtx);
+            int maxNodes = Math.max(1, Baritone.settings().localRepairMaxNodes.value);
+            long timeout = Math.max(1L, Baritone.settings().localRepairTimeoutMS.value);
+            AStarPathFinder repairFinder = new AStarPathFinder(
+                    startPos, startPos.x, startPos.y, startPos.z,
+                    rejoinGoal, repairFavoring, repairCtx, maxNodes
+            );
+            repairInProgress = repairFinder;
+            logDebug("Starting async local repair from " + startPos + " around movement " + brokenIdx);
+
+            Baritone.getExecutor().execute(() -> {
+                PathCalculationResult result = repairFinder.calculate(timeout, timeout + 20L);
+                synchronized (pathPlanLock) {
+                    if (repairInProgress == repairFinder) {
+                        repairInProgress = null;
+                    }
+                    if (current == exec && !exec.failed() && exec.getPosition() == startIdx
+                            && result.getType() == PathCalculationResult.Type.SUCCESS_TO_GOAL
+                            && result.getPath().isPresent()) {
+                        IPath repairPath = result.getPath().get();
+                        int rejoinIdx = rejoinGoal.getRejoinIndex(repairPath.getDest());
+                        Optional<SplicedPath> spliced = rejoinIdx > startIdx
+                                ? SplicedPath.spliceRepair(execPath, startIdx, repairPath, rejoinIdx)
+                                : Optional.empty();
+                        if (spliced.isPresent()) {
+                            current = exec.replaceWithRepairedPath(spliced.get(), startIdx);
+                            if (next != null && !current.getPath().getDest().equals(next.getPath().getSrc())) {
+                                next = null;
+                            }
+                            logDebug("Local repair succeeded (" + repairPath.length() + " positions, rejoined at " + rejoinIdx + ")");
+                            return;
+                        }
+                    }
+                    if (current == exec) {
+                        logDebug("Local repair failed (" + result.getType() + "), falling back to full replan");
+                        exec.markFailed();
+                    }
+                }
+            });
+            return true;
         }
     }
 

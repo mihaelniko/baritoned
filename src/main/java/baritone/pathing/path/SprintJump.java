@@ -50,9 +50,42 @@ final class SprintJump {
     private static final double[] MARGINS = {0.85, 1, 1.15}; // we're exact about vanilla, not about what the server does with our yaw
     private static final double BRAKE_THEN_PUSH = Double.NEGATIVE_INFINITY; // not a spot on the line, a throttle policy
 
+    // Precomputed closed-form flat-runway push tables (allFloorsZero && v >= 0): flat jumps always land at tick 11 (ticks = 12)
+    private static final int FLAT_LAND_TICK = 11;
+    private static final double FLAT_APEX;
+    private static final double[] PUSH_V_COEFF = new double[FLAT_LAND_TICK + 1];
+    private static final double[] PUSH_ACCEL_DIST = new double[FLAT_LAND_TICK + 1];
+    private static final double[] PUSH_V_END = new double[FLAT_LAND_TICK + 1];
+    private static final double[] PUSH_ACCEL_END = new double[FLAT_LAND_TICK + 1];
+
+    static {
+        double y = 0.0, vy = JUMP, apex = 0.0;
+        for (int t = 0; t <= FLAT_LAND_TICK; t++) {
+            y += vy;
+            apex = Math.max(apex, y);
+            vy = (vy - GRAVITY) * 0.98;
+        }
+        FLAT_APEX = apex;
+
+        double vCoeff = 0.0, aDist = 0.0, vEnd = 1.0, aEnd = 0.0;
+        for (int rem = 1; rem <= FLAT_LAND_TICK; rem++) {
+            double dispV = vEnd;
+            double dispA = aEnd + AIR_ACCEL;
+            vCoeff += dispV;
+            aDist += dispA;
+            vEnd = dispV * AIR_FRICTION;
+            aEnd = dispA * AIR_FRICTION;
+            PUSH_V_COEFF[rem] = vCoeff;
+            PUSH_ACCEL_DIST[rem] = aDist;
+            PUSH_V_END[rem] = vEnd;
+            PUSH_ACCEL_END[rem] = aEnd;
+        }
+    }
+
     record Landing(double s, double y, double apex, double v, int ticks) {}
 
     final double[] floors; // relative to the takeoff floor, cell 0 is the one we take off from
+    private final boolean allFloorsZero;
     private final double spacing, halfWidth, groundAccel;
     private double originX, originZ, takeoffY, ux, uz, target, apex;
     private boolean pushing;
@@ -60,6 +93,14 @@ final class SprintJump {
 
     SprintJump(double[] floors, double spacing, double groundAccel) {
         this.floors = floors;
+        boolean flat = true;
+        for (double f : floors) {
+            if (Math.abs(f) > EPS) {
+                flat = false;
+                break;
+            }
+        }
+        this.allFloorsZero = flat;
         this.spacing = spacing;
         this.halfWidth = 0.3 * spacing; // an axis aligned box projected onto a diagonal reaches sqrt 2 times further
         this.groundAccel = groundAccel;
@@ -163,28 +204,54 @@ final class SprintJump {
     }
 
     private Double choose(double s, double v, double[] margins, boolean chain) {
-        if (works(s, v, margins, Double.NaN, chain)) {
+        Landing[][] tables = new Landing[margins.length][];
+        int unitIdx = -1;
+        for (int i = 0; i < margins.length; i++) {
+            if (margins[i] == 1.0) {
+                unitIdx = i;
+                break;
+            }
+        }
+        if (works(s, v, margins, tables, unitIdx, Double.NaN, chain)) {
             return Double.NaN;
         }
         // full send flies too far (over the first step of a hill and down the second) or sets up a bonk. braking only
         // ever shortens a hop, so nothing past where full send lands
-        Landing full = jump(s, v, Double.NaN);
+        Landing full = unitIdx >= 0
+                ? lookupBrakeTable(getTable(tables, margins, unitIdx, s, v), Double.NaN)
+                : jump(s, v, Double.NaN);
         for (int k = floors.length - 1; k >= 1; k--) {
-            if ((full == null || k * spacing <= full.s() + spacing / 2) && works(s, v, margins, k * spacing, chain)) {
+            if ((full == null || k * spacing <= full.s() + spacing / 2)
+                    && works(s, v, margins, tables, unitIdx, k * spacing, chain)) {
                 return k * spacing;
             }
         }
         return null;
     }
 
-    private boolean works(double s, double v, double[] margins, double target, boolean chain) {
-        for (double margin : margins) {
-            Landing l = jump(s, v * margin, target);
+    private Landing[] getTable(Landing[][] tables, double[] margins, int idx, double s, double v) {
+        Landing[] table = tables[idx];
+        if (table == null) {
+            table = precomputeBrakeTable(s, v * margins[idx]);
+            tables[idx] = table;
+        }
+        return table;
+    }
+
+    private boolean works(double s, double v, double[] margins, Landing[][] tables, int unitIdx, double target, boolean chain) {
+        for (int i = 0; i < margins.length; i++) {
+            Landing l = lookupBrakeTable(getTable(tables, margins, i, s, v), target);
             if (!safe(l) || !Double.isNaN(target) && l.s() - s < (l.y() < -EPS || chain ? SLOW_PACE : FLAT_PACE) * l.ticks()) {
                 return false;
             }
         }
-        return !chain || chains(jump(s, v, target));
+        if (!chain) {
+            return true;
+        }
+        Landing unitLanding = unitIdx >= 0
+                ? lookupBrakeTable(getTable(tables, margins, unitIdx, s, v), target)
+                : jump(s, v, target);
+        return chains(unitLanding);
     }
 
     private boolean chains(Landing l) {
@@ -221,7 +288,109 @@ final class SprintJump {
      * @return null if we hit a wall, leave the runway, or never come down
      */
     Landing jump(double s, double v, double target) {
-        return fly(s, v + JUMP_BOOST, 0, JUMP, 0, true, target);
+        if (Double.isNaN(target)) {
+            double disp0 = v + JUMP_BOOST + groundAccel;
+            double s1 = s + disp0;
+            if (highest(s1) > JUMP + EPS) {
+                return null;
+            }
+            return finishPushOrFlat(s1, disp0 * GROUND_FRICTION, JUMP, (JUMP - GRAVITY) * 0.98, JUMP, 1);
+        }
+        return lookupBrakeTable(precomputeBrakeTable(s, v), target);
+    }
+
+    /**
+     * Precomputes the bang-bang brake-prefix table where entry {@code table[b]} is the landing obtained
+     * by braking for {@code b} air ticks ({@code tick = 1..b}) and pushing for the remainder of the flight.
+     */
+    Landing[] precomputeBrakeTable(double s0, double v0) {
+        double disp0 = v0 + JUMP_BOOST + groundAccel;
+        double s = s0 + disp0;
+        double y = JUMP;
+        double apex = JUMP;
+        if (highest(s) > y + EPS) {
+            return new Landing[]{null};
+        }
+        double v = disp0 * GROUND_FRICTION;
+        double vy = (JUMP - GRAVITY) * 0.98;
+
+        Landing[] raw = new Landing[MAX_TICKS + 1];
+        int len = 0;
+        raw[len++] = finishPushOrFlat(s, v, y, vy, apex, 1);
+
+        for (int tick = 1; tick < MAX_TICKS; tick++) {
+            double disp = v - AIR_ACCEL;
+            y += vy;
+            apex = Math.max(apex, y);
+            boolean landed = vy < 0 && y <= highest(s) + EPS;
+            y = landed ? highest(s) : y;
+            s += disp;
+            if (highest(s) > y + EPS) {
+                raw[len++] = null;
+                break;
+            }
+            if (landed) {
+                raw[len++] = new Landing(s, y, apex, disp * AIR_FRICTION, tick + 1);
+                break;
+            }
+            v = disp * AIR_FRICTION;
+            vy = (vy - GRAVITY) * 0.98;
+            if (tick + 1 < MAX_TICKS) {
+                raw[len++] = finishPushOrFlat(s, v, y, vy, apex, tick + 1);
+            } else {
+                raw[len++] = null;
+            }
+        }
+        return Arrays.copyOf(raw, len);
+    }
+
+    static Landing lookupBrakeTable(Landing[] table, double target) {
+        if (table == null || table.length == 0) {
+            return null;
+        }
+        if (Double.isNaN(target)) {
+            return table[0];
+        }
+        for (int b = 0; b < table.length - 1; b++) {
+            Landing next = table[b + 1];
+            if (next != null && next.s() < target) {
+                return table[b];
+            }
+        }
+        return table[table.length - 1];
+    }
+
+    private Landing finishPushOrFlat(double s, double v, double y, double vy, double apex, int startTick) {
+        if (allFloorsZero && v >= 0.0 && startTick <= FLAT_LAND_TICK) {
+            int rem = FLAT_LAND_TICK - startTick + 1;
+            double sLand = s + v * PUSH_V_COEFF[rem] + PUSH_ACCEL_DIST[rem];
+            if (highest(sLand) == Double.POSITIVE_INFINITY) {
+                return null;
+            }
+            double vLand = v * PUSH_V_END[rem] + PUSH_ACCEL_END[rem];
+            return new Landing(sLand, 0.0, FLAT_APEX, vLand, FLAT_LAND_TICK + 1);
+        }
+        return finishPush(s, v, y, vy, apex, startTick);
+    }
+
+    private Landing finishPush(double s, double v, double y, double vy, double apex, int startTick) {
+        for (int tick = startTick; tick < MAX_TICKS; tick++) {
+            double disp = v + AIR_ACCEL;
+            y += vy;
+            apex = Math.max(apex, y);
+            boolean landed = vy < 0 && y <= highest(s) + EPS;
+            y = landed ? highest(s) : y;
+            s += disp;
+            if (highest(s) > y + EPS) {
+                return null;
+            }
+            if (landed) {
+                return new Landing(s, y, apex, disp * AIR_FRICTION, tick + 1);
+            }
+            v = disp * AIR_FRICTION;
+            vy = (vy - GRAVITY) * 0.98;
+        }
+        return null;
     }
 
     private Landing fly(double s, double v, double y, double vy, double apex, boolean jumping, double target) {

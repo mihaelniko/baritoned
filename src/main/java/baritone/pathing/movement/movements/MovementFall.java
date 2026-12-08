@@ -24,6 +24,7 @@ import baritone.api.utils.Rotation;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.VecUtils;
 import baritone.api.utils.input.Input;
+import baritone.behavior.PathingBehavior;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
@@ -52,6 +53,9 @@ public class MovementFall extends Movement {
 
     private static ItemStack stackBucketWater;
     private static ItemStack stackBucketEmpty;
+
+    private Boolean willPlaceBucketCached;
+    private BlockState lastDestStateChecked;
 
     private static ItemStack getStackBucketWater() {
         if (stackBucketWater == null) {
@@ -91,10 +95,23 @@ public class MovementFall extends Movement {
         return set;
     }
 
-    private boolean willPlaceBucket() {
-        CalculationContext context = new CalculationContext(baritone);
+    @Override
+    public void reset() {
+        super.reset();
+        willPlaceBucketCached = null;
+        lastDestStateChecked = null;
+    }
+
+    private boolean willPlaceBucket(BlockState destState) {
+        if (willPlaceBucketCached != null && destState == lastDestStateChecked) {
+            return willPlaceBucketCached;
+        }
+        CalculationContext context = ((PathingBehavior) baritone.getPathingBehavior()).secretInternalGetCalculationContext();
         MutableMoveResult result = new MutableMoveResult();
-        return MovementDescend.dynamicFallCost(context, src.x, src.y, src.z, dest.x, dest.z, 0, context.get(dest.x, src.y - 2, dest.z), result);
+        boolean willPlace = MovementDescend.dynamicFallCost(context, src.x, src.y, src.z, dest.x, dest.z, 0, context.get(dest.x, src.y - 2, dest.z), result);
+        willPlaceBucketCached = willPlace;
+        lastDestStateChecked = destState;
+        return willPlace;
     }
 
     @Override
@@ -115,7 +132,7 @@ public class MovementFall extends Movement {
         }
 
         boolean isWater = destState.getFluidState().getType() instanceof WaterFluid;
-        if (!isWater && willPlaceBucket() && !playerFeet.equals(dest)) {
+        if (!isWater && willPlaceBucket(destState) && !playerFeet.equals(dest)) {
             if (!Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketWater())) || ctx.world().dimension() == Level.NETHER) {
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }

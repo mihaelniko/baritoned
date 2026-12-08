@@ -103,4 +103,59 @@ public class SplicedPath extends PathBase {
         movements.addAll(second.movements().subList(positionInSecond, second.length() - 1));
         return Optional.of(new SplicedPath(positions, movements, first.getNumNodesConsidered() + second.getNumNodesConsidered(), first.getGoal()));
     }
+
+    /**
+     * Splices a local obstacle-bypass {@code repair} segment into {@code original} replacing
+     * {@code original[startPosIdx .. rejoinIdx]} while preserving prefix, suffix, and {@code original.getGoal()}.
+     * Returns {@link Optional#empty()} if endpoints/bounds do not match or if the repair segment loops back
+     * onto an existing position outside {@code [startPosIdx, rejoinIdx]}.
+     */
+    public static Optional<SplicedPath> spliceRepair(IPath original, int startPosIdx, IPath repair, int rejoinIdx) {
+        if (original == null || repair == null) {
+            return Optional.empty();
+        }
+        int origLen = original.length();
+        int repLen = repair.length();
+        if (startPosIdx < 0 || startPosIdx >= rejoinIdx || rejoinIdx >= origLen || repLen < 2) {
+            return Optional.empty();
+        }
+        List<BetterBlockPos> origPos = original.positions();
+        List<BetterBlockPos> repPos = repair.positions();
+        if (!origPos.get(startPosIdx).equals(repair.getSrc()) || !origPos.get(rejoinIdx).equals(repair.getDest())) {
+            return Optional.empty();
+        }
+
+        // Guard against the local detour overlapping already-kept prefix/suffix positions (which would violate sanityCheck())
+        HashSet<BetterBlockPos> kept = new HashSet<>(origLen - (rejoinIdx - startPosIdx) + repLen);
+        for (int i = 0; i <= startPosIdx; i++) {
+            kept.add(origPos.get(i));
+        }
+        for (int i = rejoinIdx; i < origLen; i++) {
+            kept.add(origPos.get(i));
+        }
+        for (int i = 1; i < repLen - 1; i++) {
+            if (!kept.add(repPos.get(i))) {
+                return Optional.empty();
+            }
+        }
+
+        List<BetterBlockPos> positions = new ArrayList<>(origLen - (rejoinIdx - startPosIdx) + repLen - 1);
+        List<IMovement> movements = new ArrayList<>(positions.size());
+
+        positions.addAll(origPos.subList(0, startPosIdx + 1));
+        movements.addAll(original.movements().subList(0, startPosIdx));
+
+        positions.addAll(repPos.subList(1, repLen));
+        movements.addAll(repair.movements());
+
+        positions.addAll(origPos.subList(rejoinIdx + 1, origLen));
+        movements.addAll(original.movements().subList(rejoinIdx, origLen - 1));
+
+        return Optional.of(new SplicedPath(
+                positions,
+                movements,
+                original.getNumNodesConsidered() + repair.getNumNodesConsidered(),
+                original.getGoal()
+        ));
+    }
 }

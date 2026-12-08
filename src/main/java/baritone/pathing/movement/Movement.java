@@ -493,4 +493,8 @@ public abstract class Movement implements IMovement, MovementHelper {
     public BlockPos[] toBreakAll() {
         return positionsToBreak;
     }
+
+    public BlockPos getPositionToPlace() {
+        return positionToPlace;
+    }
 }
