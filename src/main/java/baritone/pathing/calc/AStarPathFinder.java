@@ -56,7 +56,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
     protected Optional<IPath> calculate0(long primaryTimeout, long failureTimeout) {
         int minY = calcContext.minY;
         int maxY = calcContext.maxY;
-        startNode = getNodeAtPosition(startX, startY, startZ, BetterBlockPos.longHash(startX, startY, startZ));
+        startNode = getNodeAtPosition(startX, startY, startZ);
         startNode.cost = 0;
         startNode.combinedCost = startNode.estimatedCostToGoal;
         BinaryHeapOpenSet openSet = new BinaryHeapOpenSet();
@@ -163,14 +163,13 @@ public final class AStarPathFinder extends AbstractNodeCostSearch {
                             SettingsUtil.maybeCensor(res.y),
                             SettingsUtil.maybeCensor(currentNode.y + moves.yOffset)));
                 }
-                long hashCode = BetterBlockPos.longHash(res.x, res.y, res.z);
-                PathNode neighbor = getNodeAtPosition(res.x, res.y, res.z, hashCode);
+                PathNode neighbor = getNodeAtPosition(res.x, res.y, res.z);
                 if (isFavoring) {
                     // see issue #18
                     // favoring only cares where you end up, not where you came from
                     // so look it up once per node instead of 22 times
                     if (neighbor.favor == 0) {
-                        neighbor.favor = favoring.calculate(hashCode);
+                        neighbor.favor = favoring.calculate(res.x, res.y, res.z);
                     }
                     actionCost *= neighbor.favor;
                 }

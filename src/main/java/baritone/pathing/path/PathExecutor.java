@@ -234,8 +234,7 @@ public class PathExecutor implements IPathExecutor, Helper {
             //System.out.println("Movement done, next path");
             pathPosition++;
             onChangeInPathPosition();
-            onTick();
-            return true;
+            return onTick();
         } else {
             sprintNextTick = shouldSprintNextTick();
             if (!sprintNextTick) {
@@ -470,7 +469,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 BetterBlockPos fallDest = new BetterBlockPos(data.second());
                 if (!path.positions().contains(fallDest)) {
                     throw new IllegalStateException(String.format(
-                            "Fall override at %s %s %s returned illegal destination %s %s %s",
+                            "Fall override at %s returned illegal destination %s",
                             current.getSrc(), fallDest));
                 }
                 if (ctx.playerFeet().equals(fallDest)) {
@@ -553,10 +552,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         if (current instanceof MovementDiagonal && !Baritone.settings().headHittersDiagonal.value) {
             return false;
         }
-        if (!ctx.player().onGround() || MovementHelper.isLiquid(ctx, ctx.playerFeet())) {
-            return false;
-        }
-        if (!ctx.player().onGround() || MovementHelper.isLiquid(ctx, ctx.playerFeet()) || ctx.player().isInWater()) {
+        if (!ctx.player().onGround() || MovementHelper.isLiquid(ctx, ctx.playerFeet()) || ctx.player().isInWater() || ctx.player().onClimbable()) {
             return false; // hopping in water or on a vine just sticks us to it instead
         }
         if (((Movement) current).toBreakCached == null || !((Movement) current).toBreakCached.isEmpty()) {

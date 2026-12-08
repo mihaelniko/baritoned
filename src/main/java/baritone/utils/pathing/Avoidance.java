@@ -22,8 +22,8 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.IPlayerContext;
 import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
 import net.minecraft.core.BlockPos;
-import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 
@@ -33,12 +33,12 @@ import java.util.List;
 
 public class Avoidance {
 
-    private final int centerX;
-    private final int centerY;
-    private final int centerZ;
+    final int centerX;
+    final int centerY;
+    final int centerZ;
     private final double coefficient;
-    private final int radius;
-    private final int radiusSq;
+    final int radius;
+    private final long radiusSq;
 
     public Avoidance(BlockPos center, double coefficient, int radius) {
         this(center.getX(), center.getY(), center.getZ(), coefficient, radius);
@@ -50,13 +50,16 @@ public class Avoidance {
         this.centerZ = centerZ;
         this.coefficient = coefficient;
         this.radius = radius;
-        this.radiusSq = radius * radius;
+        this.radiusSq = radius < 0 ? -1L : (long) radius * (long) radius;
     }
 
     public double coefficient(int x, int y, int z) {
-        int xDiff = x - centerX;
-        int yDiff = y - centerY;
-        int zDiff = z - centerZ;
+        if (radius < 0) {
+            return 1.0D;
+        }
+        long xDiff = (long) x - centerX;
+        long yDiff = (long) y - centerY;
+        long zDiff = (long) z - centerZ;
         return xDiff * xDiff + yDiff * yDiff + zDiff * zDiff <= radiusSq ? coefficient : 1.0D;
     }
 
@@ -68,13 +71,13 @@ public class Avoidance {
         double mobSpawnerCoeff = Baritone.settings().mobSpawnerAvoidanceCoefficient.value;
         double mobCoeff = Baritone.settings().mobAvoidanceCoefficient.value;
         if (mobSpawnerCoeff != 1.0D) {
-            ctx.worldData().getCachedWorld().getLocationsOf("mob_spawner", 1, ctx.playerFeet().x, ctx.playerFeet().z, 2)
+            ctx.worldData().getCachedWorld().getLocationsOf("spawner", 1, ctx.playerFeet().x, ctx.playerFeet().z, 2)
                     .forEach(mobspawner -> res.add(new Avoidance(mobspawner, mobSpawnerCoeff, Baritone.settings().mobSpawnerAvoidanceRadius.value)));
         }
         if (mobCoeff != 1.0D) {
             ctx.entitiesStream()
-                    .filter(entity -> entity instanceof Mob)
-                    .filter(entity -> (!(entity instanceof Spider)) || ctx.player().getLightLevelDependentMagicValue() < 0.5)
+                    .filter(entity -> entity instanceof Enemy)
+                    .filter(entity -> (!(entity instanceof Spider)) || entity.getLightLevelDependentMagicValue() < 0.5)
                     .filter(entity -> !(entity instanceof ZombifiedPiglin) || ((ZombifiedPiglin) entity).getLastHurtByMob() != null)
                     .filter(entity -> !(entity instanceof Enderman) || ((Enderman) entity).isCreepy())
                     .forEach(entity -> res.add(new Avoidance(entity.blockPosition(), mobCoeff, Baritone.settings().mobAvoidanceRadius.value)));

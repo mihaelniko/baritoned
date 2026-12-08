@@ -55,22 +55,22 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     private final Long2ObjectOpenHashMap<PathNode[]> cells;
     private PathNode[] prevCell;
     private long prevCellKey = Long.MIN_VALUE; // nobody is pathing 2^27 chunks from spawn. nobody
-    private int numNodesCreated;
+    private volatile int numNodesCreated;
 
     private static final int CELL_BITS_X = 4;
     private static final int CELL_BITS_Y = 3;
     private static final int CELL_BITS_Z = 4;
     private static final int CELL_SIZE = 1 << (CELL_BITS_X + CELL_BITS_Y + CELL_BITS_Z);
 
-    protected PathNode startNode;
+    protected volatile PathNode startNode;
 
-    protected PathNode mostRecentConsidered;
+    protected volatile PathNode mostRecentConsidered;
 
     protected final PathNode[] bestSoFar = new PathNode[COEFFICIENTS.length];
 
     private volatile boolean isFinished;
 
-    protected boolean cancelRequested;
+    protected volatile boolean cancelRequested;
 
     /**
      * This is really complicated and hard to explain. I wrote a comment in the old version of MineBot but it was so
@@ -191,7 +191,7 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
      * @see <a href="https://github.com/cabaletta/baritone/issues/107">Issue #107</a>
      */
 
-    protected PathNode getNodeAtPosition(int x, int y, int z, long hashCode) {
+    protected PathNode getNodeAtPosition(int x, int y, int z) {
         long cellKey = ((long) ((x >> CELL_BITS_X) & 0xFFFFFFF) << 36)
                 | ((long) ((z >> CELL_BITS_Z) & 0xFFFFFFF) << 8)
                 | ((y >> CELL_BITS_Y) & 0xFF);
@@ -221,7 +221,13 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
 
     @Override
     public Optional<IPath> pathToMostRecentNodeConsidered() {
-        return Optional.ofNullable(mostRecentConsidered).map(node -> new Path(realStart, startNode, node, 0, goal, context));
+        PathNode start = startNode;
+        PathNode recent = mostRecentConsidered;
+        if (start == null || recent == null) {
+            return Optional.empty();
+        }
+        int maxSteps = Math.max(1024, numNodesCreated + 16);
+        return Path.createSafe(realStart, start, recent, 0, goal, context, maxSteps);
     }
 
     @Override
@@ -230,15 +236,17 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     }
 
     protected Optional<IPath> bestSoFar(boolean logInfo, int numNodes) {
-        if (startNode == null) {
+        PathNode start = startNode;
+        if (start == null) {
             return Optional.empty();
         }
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
-            if (bestSoFar[i] == null) {
+            PathNode best = bestSoFar[i];
+            if (best == null) {
                 continue;
             }
-            double dist = getDistFromStartSq(bestSoFar[i]);
+            double dist = getDistFromStartSq(best);
             if (dist > bestDist) {
                 bestDist = dist;
             }
@@ -251,8 +259,10 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                     }
                     System.out.println("Path goes for " + Math.sqrt(dist) + " blocks");
                     logDebug("A* cost coefficient " + COEFFICIENTS[i]);
+                    return Optional.of(new Path(realStart, start, best, numNodes, goal, context));
                 }
-                return Optional.of(new Path(realStart, startNode, bestSoFar[i], numNodes, goal, context));
+                int maxSteps = Math.max(1024, numNodesCreated + 16);
+                return Path.createSafe(realStart, start, best, numNodes, goal, context, maxSteps);
             }
         }
         // instead of returning bestSoFar[0], be less misleading

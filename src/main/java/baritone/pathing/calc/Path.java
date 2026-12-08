@@ -19,6 +19,7 @@ package baritone.pathing.calc;
 
 import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
+import baritone.api.pathing.movement.ActionCosts;
 import baritone.api.pathing.movement.IMovement;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.Helper;
@@ -31,8 +32,8 @@ import com.google.common.collect.Lists;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * A node based implementation of IPath
@@ -70,19 +71,51 @@ class Path extends PathBase {
     private volatile boolean verified;
 
     Path(BetterBlockPos realStart, PathNode start, PathNode end, int numNodes, Goal goal, CalculationContext context) {
+        this(realStart, start, end, numNodes, goal, context, collectChain(end, Integer.MAX_VALUE));
+    }
+
+    static Optional<IPath> createSafe(BetterBlockPos realStart, PathNode start, PathNode end, int numNodes, Goal goal, CalculationContext context, int maxSteps) {
+        List<PathNode> tempNodes = collectChain(end, maxSteps);
+        if (tempNodes == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new Path(realStart, start, end, numNodes, goal, context, tempNodes));
+    }
+
+    private static List<PathNode> collectChain(PathNode end, int maxSteps) {
+        PathNode current = end;
+        PathNode hare = end;
+        List<PathNode> tempNodes = new ArrayList<>();
+        int steps = 0;
+        while (current != null) {
+            if (steps++ > maxSteps) {
+                return null;
+            }
+            tempNodes.add(current);
+            current = current.previous;
+            if (hare != null) {
+                hare = hare.previous;
+                if (hare != null) {
+                    hare = hare.previous;
+                }
+                if (hare != null && hare == current) {
+                    return null;
+                }
+            }
+        }
+        return tempNodes;
+    }
+
+    private Path(BetterBlockPos realStart, PathNode start, PathNode end, int numNodes, Goal goal, CalculationContext context, List<PathNode> tempNodes) {
         this.end = new BetterBlockPos(end.x, end.y, end.z);
         this.numNodes = numNodes;
         this.movements = new ArrayList<>();
         this.goal = goal;
         this.context = context;
 
-        PathNode current = end;
-        List<BetterBlockPos> tempPath = new ArrayList<>();
-        List<PathNode> tempNodes = new ArrayList<>();
-        while (current != null) {
-            tempNodes.add(current);
-            tempPath.add(new BetterBlockPos(current.x, current.y, current.z));
-            current = current.previous;
+        List<BetterBlockPos> tempPath = new ArrayList<>(tempNodes.size() + 1);
+        for (PathNode node : tempNodes) {
+            tempPath.add(new BetterBlockPos(node.x, node.y, node.z));
         }
 
         // If the position the player is at is different from the position we told A* to start from,
@@ -129,11 +162,18 @@ class Path extends PathBase {
     private Movement runBackwards(BetterBlockPos src, BetterBlockPos dest, double cost) {
         for (Moves moves : Moves.values()) {
             Movement move = moves.apply0(context, src);
+            if (move == null) {
+                continue;
+            }
             if (move.getDest().equals(dest)) {
+                double calcCost = move.calculateCost(context);
+                if (calcCost >= ActionCosts.COST_INF) {
+                    continue;
+                }
                 // have to calculate the cost at calculation time so we can accurately judge whether a cost increase happened between cached calculation and real execution
                 // however, taking into account possible favoring that could skew the node cost, we really want the stricter limit of the two
                 // so we take the minimum of the path node cost difference, and the calculated cost
-                move.override(Math.min(move.calculateCost(context), cost));
+                move.override(Math.min(calcCost, cost));
                 return move;
             }
         }
