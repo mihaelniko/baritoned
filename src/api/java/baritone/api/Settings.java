@@ -1717,6 +1717,34 @@ public final class Settings {
     public final Setting<Boolean> allowBubbleColumns = new Setting<>(true);
 
     /**
+     * Allow full 3D underwater swimming (diving down, ascending, surfacing, and traversing 1-block-tall
+     * submerged passages) using MC 26.3 sprint-swimming kinematics and oxygen-aware costing.
+     */
+    public final Setting<Boolean> allowUnderwaterSwimming = new Setting<>(false);
+
+    /**
+     * Minimum remaining air supply ticks (out of 300) before 3D underwater swimming aborts diving
+     * and biases toward surfacing / air pockets.
+     */
+    public final Setting<Integer> swimBreathMargin = new Setting<>(60);
+
+    /**
+     * Allow 1-block-tall land crawling (Pose.SWIMMING) through 1-block tunnels when already crawling,
+     * exiting water into a 1-block gap, or toggling a hand-openable trapdoor onto the player's head.
+     */
+    public final Setting<Boolean> allowCrawling = new Setting<>(false);
+
+    /**
+     * Allow diagonal parkour jumps across gaps when {@link #allowParkour} is enabled.
+     */
+    public final Setting<Boolean> allowDiagonalParkour = new Setting<>(false);
+
+    /**
+     * Allow descending parkour jumps (landing 1-3 blocks lower across 2-5 block gaps) when {@link #allowParkour} is enabled.
+     */
+    public final Setting<Boolean> allowDescendingParkour = new Setting<>(false);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

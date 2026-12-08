@@ -22,9 +22,13 @@ import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.Moves;
+import baritone.pathing.movement.movements.MovementCrawl;
+import baritone.pathing.movement.movements.MovementParkour;
+import baritone.pathing.movement.movements.MovementSwim;
 import baritone.pathing.precompute.PrecomputedData;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.pathing.BetterWorldBorder;
+import baritone.utils.pathing.MutableMoveResult;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.block.*;
@@ -62,6 +66,8 @@ public final class MoveExpander {
 
     private static final byte ORD_DOWNWARD = (byte) Moves.DOWNWARD.ordinal();
     private static final byte ORD_PILLAR = (byte) Moves.PILLAR.ordinal();
+    private static final byte ORD_SWIM_UP = (byte) Moves.SWIM_UP.ordinal();
+    private static final byte ORD_SWIM_DOWN = (byte) Moves.SWIM_DOWN.ordinal();
 
     // Cardinal order: 0=NORTH, 1=SOUTH, 2=EAST, 3=WEST
     private static final int[] CARD_DX = {0, 0, 1, -1};
@@ -91,6 +97,36 @@ public final class MoveExpander {
             (byte) Moves.PARKOUR_EAST.ordinal(),
             (byte) Moves.PARKOUR_WEST.ordinal()
     };
+    private static final byte[] ORD_SWIM = {
+            (byte) Moves.SWIM_NORTH.ordinal(),
+            (byte) Moves.SWIM_SOUTH.ordinal(),
+            (byte) Moves.SWIM_EAST.ordinal(),
+            (byte) Moves.SWIM_WEST.ordinal()
+    };
+    private static final byte[] ORD_SWIM_ASCEND = {
+            (byte) Moves.SWIM_ASCEND_NORTH.ordinal(),
+            (byte) Moves.SWIM_ASCEND_SOUTH.ordinal(),
+            (byte) Moves.SWIM_ASCEND_EAST.ordinal(),
+            (byte) Moves.SWIM_ASCEND_WEST.ordinal()
+    };
+    private static final byte[] ORD_SWIM_DESCEND = {
+            (byte) Moves.SWIM_DESCEND_NORTH.ordinal(),
+            (byte) Moves.SWIM_DESCEND_SOUTH.ordinal(),
+            (byte) Moves.SWIM_DESCEND_EAST.ordinal(),
+            (byte) Moves.SWIM_DESCEND_WEST.ordinal()
+    };
+    private static final byte[] ORD_CRAWL = {
+            (byte) Moves.CRAWL_NORTH.ordinal(),
+            (byte) Moves.CRAWL_SOUTH.ordinal(),
+            (byte) Moves.CRAWL_EAST.ordinal(),
+            (byte) Moves.CRAWL_WEST.ordinal()
+    };
+    private static final byte[] ORD_PARKOUR_DESCEND = {
+            (byte) Moves.PARKOUR_DESCEND_NORTH.ordinal(),
+            (byte) Moves.PARKOUR_DESCEND_SOUTH.ordinal(),
+            (byte) Moves.PARKOUR_DESCEND_EAST.ordinal(),
+            (byte) Moves.PARKOUR_DESCEND_WEST.ordinal()
+    };
 
     // Diagonal order: 0=NE, 1=NW, 2=SE, 3=SW
     // Corner A = (x, y, destZ) -> NS cardinal index (0=N, 1=S)
@@ -105,6 +141,12 @@ public final class MoveExpander {
             (byte) Moves.DIAGONAL_NORTHWEST.ordinal(),
             (byte) Moves.DIAGONAL_SOUTHEAST.ordinal(),
             (byte) Moves.DIAGONAL_SOUTHWEST.ordinal()
+    };
+    private static final byte[] ORD_PARKOUR_DIAGONAL = {
+            (byte) Moves.PARKOUR_DIAGONAL_NORTHEAST.ordinal(),
+            (byte) Moves.PARKOUR_DIAGONAL_NORTHWEST.ordinal(),
+            (byte) Moves.PARKOUR_DIAGONAL_SOUTHEAST.ordinal(),
+            (byte) Moves.PARKOUR_DIAGONAL_SOUTHWEST.ordinal()
     };
 
     private static final Direction[] PLACE_DIRS = Movement.HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP;
@@ -167,9 +209,28 @@ public final class MoveExpander {
         final boolean yDownInRange = y - 1 >= minY && y - 1 <= maxY;
         final boolean centerInBorder = worldBorder.entirelyContains(x, z);
 
-        // 2. Vertical moves: DOWNWARD & PILLAR
+        final boolean canSwim3D = context.allowUnderwaterSwimming && (fSrcFeet & IS_SUBMERSIBLE_WATER_MASK) != 0;
+        final boolean canCrawl = context.allowCrawling && !srcDownClimbable;
+
+        // 2. Vertical moves: DOWNWARD, PILLAR, SWIM_UP & SWIM_DOWN
         final boolean assumeWater = context.assumeWalkOnWater;
         if (centerInBorder) {
+            if (canSwim3D) {
+                if (yUpInRange) {
+                    movesConsidered++;
+                    double swimUp = MovementSwim.cost(context, x, y, z, x, y + 1, z);
+                    if (swimUp < COST_INF) {
+                        consumer.accept(x, y + 1, z, swimUp, ORD_SWIM_UP, DIR_VERTICAL);
+                    }
+                }
+                if (yDownInRange) {
+                    movesConsidered++;
+                    double swimDown = MovementSwim.cost(context, x, y, z, x, y - 1, z);
+                    if (swimDown < COST_INF) {
+                        consumer.accept(x, y - 1, z, swimDown, ORD_SWIM_DOWN, DIR_VERTICAL);
+                    }
+                }
+            }
             if (yDownInRange) {
                 movesConsidered++;
                 if (context.allowDownward) {
@@ -309,7 +370,7 @@ public final class MoveExpander {
             int destZ = z + CARD_DZ[d];
 
             if (((destX >> 4) != srcChunkX || (destZ >> 4) != srcChunkZ) && !context.isLoaded(destX, destZ)) {
-                emptyChunks += 3; // TRAVERSE + ASCEND + DESCEND
+                emptyChunks += 7; // TRAVERSE + ASCEND + DESCEND + SWIM + SWIM_ASCEND + SWIM_DESCEND + CRAWL
                 continue;
             }
             if (!worldBorder.entirelyContains(destX, destZ)) {
@@ -436,6 +497,42 @@ public final class MoveExpander {
                             srcOnSoulSand, cDown, fCDown, cFeet, fCFeet, cHead, fCHead,
                             ORD_DESCEND[d], outDir, consumer
                     );
+                }
+            }
+
+            // 3d. 3D Underwater Swimming (SWIM, SWIM_ASCEND, SWIM_DESCEND)
+            if (canSwim3D) {
+                if (yInRange) {
+                    movesConsidered++;
+                    double sc = MovementSwim.cost(context, x, y, z, destX, y, destZ);
+                    if (sc < COST_INF) {
+                        consumer.accept(destX, y, destZ, sc, ORD_SWIM[d], outDir);
+                    }
+                }
+                if (yUpInRange) {
+                    movesConsidered++;
+                    double sa = MovementSwim.cost(context, x, y, z, destX, y + 1, destZ);
+                    if (sa < COST_INF) {
+                        consumer.accept(destX, y + 1, destZ, sa, ORD_SWIM_ASCEND[d], outDir);
+                    }
+                }
+                if (yDownInRange) {
+                    movesConsidered++;
+                    double sd = MovementSwim.cost(context, x, y, z, destX, y - 1, destZ);
+                    if (sd < COST_INF) {
+                        consumer.accept(destX, y - 1, destZ, sd, ORD_SWIM_DESCEND[d], outDir);
+                    }
+                }
+            }
+
+            // 3e. 1-Block Crawling (CRAWL)
+            if (canCrawl && yInRange) {
+                movesConsidered++;
+                if (!pre.canWalkThrough(bsi, destX, y + 1, destZ, cHead, fCHead, assumeWater)) {
+                    double cc = MovementCrawl.cost(context, x, y, z, destX, destZ);
+                    if (cc < COST_INF) {
+                        consumer.accept(destX, y, destZ, cc, ORD_CRAWL[d], outDir);
+                    }
                 }
             }
         }
@@ -596,6 +693,46 @@ public final class MoveExpander {
                         x, y, z, xDiff, zDiff, maxJump,
                         ORD_PARKOUR[d], CARD_DIR[d], consumer
                 );
+            }
+
+            // 5b. Descending Cardinal Parkour (outer-gated once)
+            if (parkourOuterOk && context.allowDescendingParkour) {
+                MutableMoveResult pRes = new MutableMoveResult();
+                for (int d = 0; d < 4; d++) {
+                    int xDiff = CARD_DX[d];
+                    int zDiff = CARD_DZ[d];
+                    int checkX = x + xDiff * 5;
+                    int checkZ = z + zDiff * 5;
+                    if (((checkX >> 4) != srcChunkX || (checkZ >> 4) != srcChunkZ) && !context.isLoaded(checkX, checkZ)) {
+                        continue;
+                    }
+                    movesConsidered++;
+                    pRes.reset();
+                    MovementParkour.costDescend(context, x, y, z, xDiff, zDiff, pRes);
+                    if (pRes.cost < COST_INF && worldBorder.entirelyContains(pRes.x, pRes.z)) {
+                        consumer.accept(pRes.x, pRes.y, pRes.z, pRes.cost, ORD_PARKOUR_DESCEND[d], CARD_DIR[d]);
+                    }
+                }
+            }
+
+            // 5c. Diagonal Parkour (outer-gated once)
+            if (parkourOuterOk && context.allowDiagonalParkour) {
+                MutableMoveResult pRes = new MutableMoveResult();
+                for (int i = 0; i < 4; i++) {
+                    int xDiff = DIAG_DX[i];
+                    int zDiff = DIAG_DZ[i];
+                    int checkX = x + xDiff * 3;
+                    int checkZ = z + zDiff * 3;
+                    if (((checkX >> 4) != srcChunkX || (checkZ >> 4) != srcChunkZ) && !context.isLoaded(checkX, checkZ)) {
+                        continue;
+                    }
+                    movesConsidered++;
+                    pRes.reset();
+                    MovementParkour.costDiagonal(context, x, y, z, xDiff, zDiff, pRes);
+                    if (pRes.cost < COST_INF && worldBorder.entirelyContains(pRes.x, pRes.z)) {
+                        consumer.accept(pRes.x, pRes.y, pRes.z, pRes.cost, ORD_PARKOUR_DIAGONAL[i], DIAG_DIR[i]);
+                    }
+                }
             }
         }
 

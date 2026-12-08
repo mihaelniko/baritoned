@@ -291,12 +291,20 @@ public class MoveExpanderEquivalenceTest {
         boolean prevParkour = Baritone.settings().allowParkour.value;
         boolean prevParkourPlace = Baritone.settings().allowParkourPlace.value;
         boolean prevParkourAscend = Baritone.settings().allowParkourAscend.value;
+        boolean prevDiagParkour = Baritone.settings().allowDiagonalParkour.value;
+        boolean prevDescParkour = Baritone.settings().allowDescendingParkour.value;
+        boolean prevSwim3D = Baritone.settings().allowUnderwaterSwimming.value;
+        boolean prevCrawl = Baritone.settings().allowCrawling.value;
         boolean prevMagma = Baritone.settings().allowWalkOnMagmaBlocks.value;
         boolean prevAssumeWater = Baritone.settings().assumeWalkOnWater.value;
         try {
             Baritone.settings().allowParkour.value = true;
             Baritone.settings().allowParkourPlace.value = true;
             Baritone.settings().allowParkourAscend.value = true;
+            Baritone.settings().allowDiagonalParkour.value = true;
+            Baritone.settings().allowDescendingParkour.value = true;
+            Baritone.settings().allowUnderwaterSwimming.value = true;
+            Baritone.settings().allowCrawling.value = true;
 
             BlockState[] palette = {
                     Blocks.AIR.defaultBlockState(),
@@ -367,6 +375,10 @@ public class MoveExpanderEquivalenceTest {
             Baritone.settings().allowParkour.value = prevParkour;
             Baritone.settings().allowParkourPlace.value = prevParkourPlace;
             Baritone.settings().allowParkourAscend.value = prevParkourAscend;
+            Baritone.settings().allowDiagonalParkour.value = prevDiagParkour;
+            Baritone.settings().allowDescendingParkour.value = prevDescParkour;
+            Baritone.settings().allowUnderwaterSwimming.value = prevSwim3D;
+            Baritone.settings().allowCrawling.value = prevCrawl;
             Baritone.settings().allowWalkOnMagmaBlocks.value = prevMagma;
             Baritone.settings().assumeWalkOnWater.value = prevAssumeWater;
         }

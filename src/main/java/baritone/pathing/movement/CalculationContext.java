@@ -103,6 +103,12 @@ public class CalculationContext {
     public final boolean allowTrapdoors;
     public final boolean allowScaffolding;
     public final boolean allowBubbleColumns;
+    public final boolean allowUnderwaterSwimming;
+    public final boolean allowCrawling;
+    public final boolean allowDiagonalParkour;
+    public final boolean allowDescendingParkour;
+    public final double crawlOneBlockCost;
+    public final double underwaterOxygenPenalty;
     public final boolean allowPlaceInFluidsSource;
     public final boolean allowPlaceInFluidsFlow;
     public final boolean avoidUpdatingFallingBlocks;
@@ -222,6 +228,10 @@ public class CalculationContext {
         this.allowTrapdoors = Baritone.settings().allowTrapdoors.value;
         this.allowScaffolding = Baritone.settings().allowScaffolding.value;
         this.allowBubbleColumns = Baritone.settings().allowBubbleColumns.value;
+        this.allowUnderwaterSwimming = Baritone.settings().allowUnderwaterSwimming.value;
+        this.allowCrawling = Baritone.settings().allowCrawling.value;
+        this.allowDiagonalParkour = Baritone.settings().allowDiagonalParkour.value;
+        this.allowDescendingParkour = Baritone.settings().allowDescendingParkour.value;
         this.allowPlaceInFluidsSource = Baritone.settings().allowPlaceInFluidsSource.value;
         this.allowPlaceInFluidsFlow = Baritone.settings().allowPlaceInFluidsFlow.value;
         this.avoidUpdatingFallingBlocks = Baritone.settings().avoidUpdatingFallingBlocks.value;
@@ -263,6 +273,10 @@ public class CalculationContext {
         } else {
             this.sneakOneBlockCost = ActionCosts.SNEAK_ONE_BLOCK_COST;
         }
+        this.crawlOneBlockCost = this.sneakOneBlockCost;
+        this.underwaterOxygenPenalty = (this.useEntityAttributes && this.attributes.hasWaterBreathing)
+                ? 0.0
+                : 0.75 / (1.0 + (this.useEntityAttributes ? this.attributes.oxygenBonus : 0.0));
 
         if (this.useEntityAttributes && this.attributes.movementEfficiency > 1e-6) {
             // MC 26.3 LivingEntity.getBlockSpeedFactor(): Mth.lerp(MOVEMENT_EFFICIENCY, 0.4, 1.0)

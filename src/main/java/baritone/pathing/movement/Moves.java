@@ -347,6 +347,322 @@ public enum Moves {
         public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
             MovementParkour.cost(context, x, y, z, Direction.WEST, result);
         }
+    },
+
+    // --- 3D Underwater Swimming (ordinals 22..35) ---
+    SWIM_UP(0, +1, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, src.above());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y + 1, z);
+        }
+    },
+
+    SWIM_DOWN(0, -1, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, src.below());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y - 1, z);
+        }
+    },
+
+    SWIM_NORTH(0, 0, -1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, src.north());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y, z - 1);
+        }
+    },
+
+    SWIM_SOUTH(0, 0, +1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, src.south());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y, z + 1);
+        }
+    },
+
+    SWIM_EAST(+1, 0, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, src.east());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x + 1, y, z);
+        }
+    },
+
+    SWIM_WEST(-1, 0, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, src.west());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x - 1, y, z);
+        }
+    },
+
+    SWIM_ASCEND_NORTH(0, +1, -1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x, src.y + 1, src.z - 1));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y + 1, z - 1);
+        }
+    },
+
+    SWIM_ASCEND_SOUTH(0, +1, +1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x, src.y + 1, src.z + 1));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y + 1, z + 1);
+        }
+    },
+
+    SWIM_ASCEND_EAST(+1, +1, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x + 1, src.y + 1, src.z));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x + 1, y + 1, z);
+        }
+    },
+
+    SWIM_ASCEND_WEST(-1, +1, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x - 1, src.y + 1, src.z));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x - 1, y + 1, z);
+        }
+    },
+
+    SWIM_DESCEND_NORTH(0, -1, -1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x, src.y - 1, src.z - 1));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y - 1, z - 1);
+        }
+    },
+
+    SWIM_DESCEND_SOUTH(0, -1, +1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x, src.y - 1, src.z + 1));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x, y - 1, z + 1);
+        }
+    },
+
+    SWIM_DESCEND_EAST(+1, -1, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x + 1, src.y - 1, src.z));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x + 1, y - 1, z);
+        }
+    },
+
+    SWIM_DESCEND_WEST(-1, -1, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementSwim(context.getBaritone(), src, new BetterBlockPos(src.x - 1, src.y - 1, src.z));
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementSwim.cost(context, x, y, z, x - 1, y - 1, z);
+        }
+    },
+
+    // --- 1-Block Crawling (ordinals 36..39) ---
+    CRAWL_NORTH(0, 0, -1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementCrawl(context.getBaritone(), src, src.north());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementCrawl.cost(context, x, y, z, x, z - 1);
+        }
+    },
+
+    CRAWL_SOUTH(0, 0, +1) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementCrawl(context.getBaritone(), src, src.south());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementCrawl.cost(context, x, y, z, x, z + 1);
+        }
+    },
+
+    CRAWL_EAST(+1, 0, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementCrawl(context.getBaritone(), src, src.east());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementCrawl.cost(context, x, y, z, x + 1, z);
+        }
+    },
+
+    CRAWL_WEST(-1, 0, 0) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return new MovementCrawl(context.getBaritone(), src, src.west());
+        }
+
+        @Override
+        public double cost(CalculationContext context, int x, int y, int z) {
+            return MovementCrawl.cost(context, x, y, z, x - 1, z);
+        }
+    },
+
+    // --- Descending Cardinal Parkour (ordinals 40..43) ---
+    PARKOUR_DESCEND_NORTH(0, 0, -5, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDescend(context, src, Direction.NORTH);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDescend(context, x, y, z, 0, -1, result);
+        }
+    },
+
+    PARKOUR_DESCEND_SOUTH(0, 0, +5, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDescend(context, src, Direction.SOUTH);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDescend(context, x, y, z, 0, +1, result);
+        }
+    },
+
+    PARKOUR_DESCEND_EAST(+5, 0, 0, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDescend(context, src, Direction.EAST);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDescend(context, x, y, z, +1, 0, result);
+        }
+    },
+
+    PARKOUR_DESCEND_WEST(-5, 0, 0, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDescend(context, src, Direction.WEST);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDescend(context, x, y, z, -1, 0, result);
+        }
+    },
+
+    // --- Diagonal Parkour (ordinals 44..47) ---
+    PARKOUR_DIAGONAL_NORTHEAST(+3, 0, -3, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDiagonal(context, src, +1, -1);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDiagonal(context, x, y, z, +1, -1, result);
+        }
+    },
+
+    PARKOUR_DIAGONAL_NORTHWEST(-3, 0, -3, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDiagonal(context, src, -1, -1);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDiagonal(context, x, y, z, -1, -1, result);
+        }
+    },
+
+    PARKOUR_DIAGONAL_SOUTHEAST(+3, 0, +3, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDiagonal(context, src, +1, +1);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDiagonal(context, x, y, z, +1, +1, result);
+        }
+    },
+
+    PARKOUR_DIAGONAL_SOUTHWEST(-3, 0, +3, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            return MovementParkour.costDiagonal(context, src, -1, +1);
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementParkour.costDiagonal(context, x, y, z, -1, +1, result);
+        }
     };
 
     public final boolean dynamicXZ;
@@ -393,6 +709,16 @@ public enum Moves {
             case PARKOUR_SOUTH -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.SOUTH, dest.y > src.y);
             case PARKOUR_EAST -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.EAST, dest.y > src.y);
             case PARKOUR_WEST -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.WEST, dest.y > src.y);
+            case SWIM_UP, SWIM_DOWN,
+                 SWIM_NORTH, SWIM_SOUTH, SWIM_EAST, SWIM_WEST,
+                 SWIM_ASCEND_NORTH, SWIM_ASCEND_SOUTH, SWIM_ASCEND_EAST, SWIM_ASCEND_WEST,
+                 SWIM_DESCEND_NORTH, SWIM_DESCEND_SOUTH, SWIM_DESCEND_EAST, SWIM_DESCEND_WEST ->
+                    new MovementSwim(context.getBaritone(), src, dest);
+            case CRAWL_NORTH, CRAWL_SOUTH, CRAWL_EAST, CRAWL_WEST ->
+                    new MovementCrawl(context.getBaritone(), src, dest);
+            case PARKOUR_DESCEND_NORTH, PARKOUR_DESCEND_SOUTH, PARKOUR_DESCEND_EAST, PARKOUR_DESCEND_WEST,
+                 PARKOUR_DIAGONAL_NORTHEAST, PARKOUR_DIAGONAL_NORTHWEST, PARKOUR_DIAGONAL_SOUTHEAST, PARKOUR_DIAGONAL_SOUTHWEST ->
+                    MovementParkour.create(context.getBaritone(), src, dest);
         };
     }
 

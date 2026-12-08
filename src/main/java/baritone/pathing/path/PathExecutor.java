@@ -340,11 +340,14 @@ public class PathExecutor implements IPathExecutor, Helper {
             // we're in some kind of sketchy situation, maybe parkouring
             return false;
         }
-        if (!MovementHelper.canWalkThrough(ctx, ctx.playerFeet()) || !MovementHelper.canWalkThrough(ctx, ctx.playerFeet().above())) {
-            // suffocating?
-            return false;
+        IMovement currentMove = path.movements().get(pathPosition);
+        if (!(currentMove instanceof MovementCrawl) && !(currentMove instanceof MovementSwim)) {
+            if (!MovementHelper.canWalkThrough(ctx, ctx.playerFeet()) || !MovementHelper.canWalkThrough(ctx, ctx.playerFeet().above())) {
+                // suffocating?
+                return false;
+            }
         }
-        if (!path.movements().get(pathPosition).safeToCancel()) {
+        if (!currentMove.safeToCancel()) {
             return false;
         }
         return current.get().bestPathContains(ctx.playerFeet(), true, 3);
@@ -353,8 +356,10 @@ public class PathExecutor implements IPathExecutor, Helper {
     private boolean possiblyOffPath(Pair<Double, BlockPos> status, double leniency) {
         double distanceFromPath = status.first();
         if (distanceFromPath > leniency) {
-            // when we're midair in the middle of a fall, we're very far from both the beginning and the end, but we aren't actually off path
-            if (path.movements().get(pathPosition) instanceof MovementFall) {
+            // when we're midair in the middle of a fall or descending parkour, ignore Y by using flat distance
+            IMovement active = path.movements().get(pathPosition);
+            if (active instanceof MovementFall
+                    || (active instanceof MovementParkour && active.getDest().y < active.getSrc().y)) {
                 BlockPos fallDest = path.positions().get(pathPosition + 1); // .get(pathPosition) is the block we fell off of
                 return VecUtils.entityFlatDistanceToCenter(ctx.player(), fallDest) >= leniency; // ignore Y by using flat distance
             } else {
