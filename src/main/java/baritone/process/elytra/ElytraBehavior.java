@@ -469,29 +469,30 @@ public final class ElytraBehavior implements Helper {
         if (this.aimPos != null) {
             PathRenderer.drawGoal(event.getModelViewStack(), ctx, new GoalBlock(this.aimPos), event.getPartialTicks(), Color.GREEN);
         }
+        boolean ignoreDepth = settings.renderPathIgnoreDepth.value;
         if (!this.clearLines.isEmpty() && settings.elytraRenderRaytraces.value) {
-            BufferBuilder bufferBuilder = IRenderer.startLines(Color.GREEN);
+            BufferBuilder bufferBuilder = IRenderer.startLines(Color.GREEN, ignoreDepth);
             for (Pair<Vec3, Vec3> line : this.clearLines) {
                 IRenderer.emitLine(bufferBuilder, event.getModelViewStack(), line.first(), line.second(), settings.pathRenderLineWidthPixels.value);
             }
-            IRenderer.endLines(bufferBuilder, settings.renderPathIgnoreDepth.value);
+            IRenderer.endLines(bufferBuilder, ignoreDepth);
         }
         if (!this.blockedLines.isEmpty() && Baritone.settings().elytraRenderRaytraces.value) {
-            BufferBuilder bufferBuilder = IRenderer.startLines(Color.BLUE);
+            BufferBuilder bufferBuilder = IRenderer.startLines(Color.BLUE, ignoreDepth);
             for (Pair<Vec3, Vec3> line : this.blockedLines) {
                 IRenderer.emitLine(bufferBuilder, event.getModelViewStack(), line.first(), line.second(), settings.pathRenderLineWidthPixels.value);
             }
-            IRenderer.endLines(bufferBuilder, settings.renderPathIgnoreDepth.value);
+            IRenderer.endLines(bufferBuilder, ignoreDepth);
         }
         if (this.simulationLine != null && Baritone.settings().elytraRenderSimulation.value) {
-            BufferBuilder bufferBuilder = IRenderer.startLines(new Color(0x36CCDC));
+            BufferBuilder bufferBuilder = IRenderer.startLines(new Color(0x36CCDC), ignoreDepth);
             final Vec3 offset = ctx.player().getPosition(event.getPartialTicks());
             for (int i = 0; i < this.simulationLine.size() - 1; i++) {
                 final Vec3 src = this.simulationLine.get(i).add(offset);
                 final Vec3 dst = this.simulationLine.get(i + 1).add(offset);
                 IRenderer.emitLine(bufferBuilder, event.getModelViewStack(), src, dst, settings.pathRenderLineWidthPixels.value);
             }
-            IRenderer.endLines(bufferBuilder, settings.renderPathIgnoreDepth.value);
+            IRenderer.endLines(bufferBuilder, ignoreDepth);
         }
     }
 

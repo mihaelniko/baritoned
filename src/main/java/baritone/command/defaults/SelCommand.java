@@ -75,7 +75,7 @@ public class SelCommand extends Command {
                 float opacity = Baritone.settings().selectionOpacity.value;
                 float lineWidth = Baritone.settings().selectionLineWidth.value;
                 boolean ignoreDepth = Baritone.settings().renderSelectionIgnoreDepth.value;
-                BufferBuilder bufferBuilder = IRenderer.startLines(color, opacity);
+                BufferBuilder bufferBuilder = IRenderer.startLines(color, opacity, ignoreDepth);
                 IRenderer.emitAABB(bufferBuilder, event.getModelViewStack(), new AABB(pos1), lineWidth);
                 IRenderer.endLines(bufferBuilder, ignoreDepth);
             }

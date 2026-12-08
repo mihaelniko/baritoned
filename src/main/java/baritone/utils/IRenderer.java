@@ -42,6 +42,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.awt.*;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.function.BiFunction;
@@ -101,7 +102,6 @@ public interface IRenderer {
             .createRenderSetup()
     );
 
-
     BiFunction<Identifier, Boolean, RenderType> BEACON_BEAM = Util.memoize(
             (identifier, boolean_) -> ((IRenderType) RenderTypes.beaconBeam(BeaconRenderer.BEAM_LOCATION, boolean_)).createRenderType(
                     boolean_ ? "renderType/baritone_beacon_beam_translucent" : "renderType/baritone_beacon_beam_opaque",
@@ -111,54 +111,112 @@ public interface IRenderer {
                     .createRenderSetup())
     );
 
-    StagedVertexBuffer.Draw[] draw = {null};
-    float[] color = new float[]{1.0F, 1.0F, 1.0F, 255.0F};
+    RenderBatcher<StagedVertexBuffer.Draw, BufferBuilder, RenderType> BATCHER = new RenderBatcher<>(new RenderBatcher.Backend<>() {
+        @Override
+        public StagedVertexBuffer.Draw appendLinesDraw() {
+            return stagedVertexBuffer.appendDraw(DefaultVertexFormat.POSITION_COLOR_NORMAL_LINE_WIDTH, PrimitiveTopology.LINES);
+        }
+
+        @Override
+        public StagedVertexBuffer.Draw appendQuadsDraw() {
+            return stagedVertexBuffer.appendDraw(DefaultVertexFormat.BLOCK, PrimitiveTopology.QUADS);
+        }
+
+        @Override
+        public BufferBuilder getVertexBuilder(StagedVertexBuffer.Draw draw) {
+            return (BufferBuilder) stagedVertexBuffer.getVertexBuilder(draw);
+        }
+
+        @Override
+        public RenderType linesRenderType(boolean ignoreDepth) {
+            return ignoreDepth ? linesNoDepthRenderType : linesWithDepthRenderType;
+        }
+
+        @Override
+        public void submitBatch(List<RenderBatcher.QueuedDraw<StagedVertexBuffer.Draw, RenderType>> draws) {
+            if (draws.isEmpty()) {
+                return;
+            }
+            try {
+                stagedVertexBuffer.upload();
+                int count = draws.size();
+                StagedVertexBuffer.ExecuteInfo[] infos = new StagedVertexBuffer.ExecuteInfo[count];
+                boolean anyNonEmpty = false;
+                // Resolve ExecuteInfo (including sequential index buffer requests) BEFORE opening the RenderPass
+                for (int i = 0; i < count; i++) {
+                    StagedVertexBuffer.ExecuteInfo info = stagedVertexBuffer.getExecuteInfo(draws.get(i).draw);
+                    if (info != null) {
+                        infos[i] = info;
+                        anyNonEmpty = true;
+                    }
+                }
+                if (anyNonEmpty) {
+                    var renderTarget = Minecraft.getInstance().gameRenderer.mainRenderTarget();
+                    try (var renderPass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
+                            () -> "Baritone Render Pass",
+                            renderTarget.getColorTextureView(),
+                            Optional.empty(),
+                            renderTarget.getDepthTextureView(),
+                            OptionalDouble.empty())
+                    ) {
+                        for (int i = 0; i < count; i++) {
+                            if (infos[i] != null) {
+                                draws.get(i).renderType.prepare().drawFromBuffer(infos[i], renderPass);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                stagedVertexBuffer.endDraw();
+            }
+        }
+    });
+
+    float[] color = new float[]{1.0F, 1.0F, 1.0F, 1.0F};
+
+    static void beginFrame() {
+        BATCHER.beginFrame(settings.batchOverlayRendering.value);
+    }
+
+    static void flushFrame() {
+        BATCHER.flushFrame();
+    }
 
     static void glColor(Color color, float alpha) {
-        float[] colorComponents = color.getColorComponents(null);
-        IRenderer.color[0] = colorComponents[0];
-        IRenderer.color[1] = colorComponents[1];
-        IRenderer.color[2] = colorComponents[2];
+        IRenderer.color[0] = color.getRed() * (1.0F / 255.0F);
+        IRenderer.color[1] = color.getGreen() * (1.0F / 255.0F);
+        IRenderer.color[2] = color.getBlue() * (1.0F / 255.0F);
         IRenderer.color[3] = alpha;
+    }
+
+    static BufferBuilder startLines(Color color, float alpha, boolean ignoreDepth) {
+        glColor(color, alpha);
+        return BATCHER.startSharedLines(ignoreDepth);
+    }
+
+    static BufferBuilder startLines(Color color, boolean ignoreDepth) {
+        return startLines(color, 0.4F, ignoreDepth);
     }
 
     static BufferBuilder startLines(Color color, float alpha) {
         glColor(color, alpha);
-        draw[0] = stagedVertexBuffer.appendDraw(DefaultVertexFormat.POSITION_COLOR_NORMAL_LINE_WIDTH, PrimitiveTopology.LINES);
-        return (BufferBuilder) stagedVertexBuffer.getVertexBuilder(draw[0]);
+        return BATCHER.startStandaloneLines();
     }
 
     static BufferBuilder startLines(Color color) {
-        return startLines(color, .4f);
+        return startLines(color, 0.4F);
     }
 
     static void endLines(BufferBuilder bufferBuilder, boolean ignoredDepth) {
-        endBuffer(bufferBuilder, ignoredDepth ? linesNoDepthRenderType : linesWithDepthRenderType);
+        BATCHER.endLines(ignoredDepth);
     }
 
     static BufferBuilder startBlockQuads() {
-        draw[0] = stagedVertexBuffer.appendDraw(DefaultVertexFormat.BLOCK, PrimitiveTopology.QUADS);
-        return (BufferBuilder) stagedVertexBuffer.getVertexBuilder(draw[0]);
+        return BATCHER.startBlockQuads();
     }
 
     static void endBuffer(BufferBuilder bufferBuilder, RenderType renderType) {
-        stagedVertexBuffer.upload();
-        StagedVertexBuffer.ExecuteInfo info = stagedVertexBuffer.getExecuteInfo(draw[0]);
-        if (info != null) {
-            var preparedRenderType = renderType.prepare();
-            var renderTarget = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-            try (var renderPass = RenderSystem.getDevice().createCommandEncoder().createRenderPass(
-                () -> "Baritone Render Pass",
-                renderTarget.getColorTextureView(),
-                Optional.empty(),
-                renderTarget.getDepthTextureView(),
-                OptionalDouble.empty())
-            ) {
-                preparedRenderType.drawFromBuffer(info, renderPass);
-            }
-        }
-        // Keep buffer pools alive until every overlay in this frame has drawn.
-        stagedVertexBuffer.endDraw();
+        BATCHER.endBuffer(renderType);
     }
 
     static void emitLine(BufferBuilder bufferBuilder, PoseStack stack, double x1, double y1, double z1, double x2, double y2, double z2, float lineWidth) {

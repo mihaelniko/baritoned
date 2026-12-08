@@ -44,6 +44,7 @@ public class MixinWorldRenderer {
             at = @At("RETURN")
     )
     private void onStartHand(final GraphicsResourceAllocator resourceAllocator, final boolean renderOutline, final CameraRenderState cameraState, final GpuBufferSlice terrainFog, final Vector4f fogColor, final boolean shouldRenderSky, final boolean consistentDepthRequired, final CallbackInfo ci) {
+        IRenderer.beginFrame();
         try {
             for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
                 PoseStack poseStack = new PoseStack();
@@ -51,7 +52,11 @@ public class MixinWorldRenderer {
                 ibaritone.getGameEventHandler().onRenderPass(new RenderEvent(cameraState.cameraEntityPartialTicks, poseStack, cameraState.projectionMatrix));
             }
         } finally {
-            IRenderer.stagedVertexBuffer.endFrame();
+            try {
+                IRenderer.flushFrame();
+            } finally {
+                IRenderer.stagedVertexBuffer.endFrame();
+            }
         }
     }
 }
