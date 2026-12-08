@@ -24,11 +24,6 @@ import baritone.api.cache.ICachedWorld;
 import baritone.api.cache.IWorldData;
 import baritone.api.utils.Helper;
 import com.google.common.cache.CacheBuilder;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import it.unimi.dsi.fastutil.longs.LongSet;
-import it.unimi.dsi.fastutil.longs.LongSets;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.ChunkPos;
@@ -42,6 +37,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,8 +49,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 /**
+ * Lock-free cached world backed by {@link ConcurrentHashMap} region storage, per-region disk load locks,
+ * incremental dirty-section packing, and chunk update invalidation hooks.
+ *
  * @author Brady
  * @since 8/4/2018
  */
@@ -78,45 +79,47 @@ public final class CachedWorld implements ICachedWorld, Helper {
     });
 
     /**
-     * A map of all of the cached regions.
+     * Lock-free map of all loaded cached regions keyed by region ID.
      */
-    private Long2ObjectMap<CachedRegion> cachedRegions = new Long2ObjectOpenHashMap<>();
+    private final ConcurrentHashMap<Long, CachedRegion> cachedRegions = new ConcurrentHashMap<>();
 
     /**
-     * Held while a region is read from disk, so two threads don't load the same one. Not the lock on this.
+     * Per-region load locks so distinct regions load concurrently from disk while duplicate loads coalesce.
      */
-    private final Object diskLock = new Object();
+    private final ConcurrentHashMap<Long, Object> regionLoadLocks = new ConcurrentHashMap<>();
 
     /**
-     * Regions with a background load already on the way, see tryLoadFromDiskAsync
+     * Regions with a background load already on the way, see tryLoadFromDiskAsync.
      */
-    private final LongSet pendingLoads = LongSets.synchronize(new LongOpenHashSet());
+    private final Set<Long> pendingLoads = ConcurrentHashMap.newKeySet();
 
     /**
-     * The directory that the cached region files are saved to
+     * The directory that the cached region files are saved to.
      */
     private final String directory;
 
     /**
-     * Queue of positions to pack. Refers to the toPackMap, in that every element of this queue will be a
-     * key in that map.
+     * Queue of positions to pack. Refers to toPackMap, in that every queued position has an entry in toPackMap.
      */
     private final LinkedBlockingQueue<ChunkPos> toPackQueue = new LinkedBlockingQueue<>();
 
     /**
-     * All chunk positions pending packing. This map will be updated in-place if a new update to the chunk occurs
-     * while waiting in the queue for the packer thread to get to it.
+     * All chunk positions pending packing. Updated in-place on subsequent updates before packing runs.
      */
     private final Map<ChunkPos, LevelChunk> toPackMap = CacheBuilder.newBuilder().softValues().<ChunkPos, LevelChunk>build().asMap();
 
-    private final DimensionType dimension;
+    /**
+     * Dirty section bitmasks per pending chunk ({@code -1L} requests a full chunk pack).
+     */
+    private final ConcurrentHashMap<ChunkPos, Long> dirtySectionMasks = new ConcurrentHashMap<>();
 
+    private final DimensionType dimension;
     private final ResourceKey<Level> dimensionId;
 
     private volatile boolean closed;
+    private volatile BiConsumer<Integer, Integer> chunkInvalidationListener;
 
     private final FutureTask<Void> packerFuture;
-
     private final ScheduledFuture<?> autoSaveFuture;
 
     CachedWorld(Path directory, DimensionType dimension, ResourceKey<Level> dimensionId) {
@@ -137,14 +140,23 @@ public final class CachedWorld implements ICachedWorld, Helper {
                 return;
             }
             try {
-                // since a region only saves if it's been modified since its last save
-                // saving every 10 minutes means that once it's time to exit
-                // we'll only have a couple regions to save
                 save();
             } catch (Throwable th) {
                 th.printStackTrace();
             }
         }, 30, 600, TimeUnit.SECONDS);
+    }
+
+    public void setChunkInvalidationListener(BiConsumer<Integer, Integer> listener) {
+        this.chunkInvalidationListener = listener;
+    }
+
+    public DimensionType getDimension() {
+        return dimension;
+    }
+
+    public ResourceKey<Level> getDimensionId() {
+        return dimensionId;
     }
 
     public void close() {
@@ -153,15 +165,26 @@ public final class CachedWorld implements ICachedWorld, Helper {
         packerFuture.cancel(true);
         toPackQueue.clear();
         toPackMap.clear();
+        dirtySectionMasks.clear();
+        regionLoadLocks.clear();
     }
 
     @Override
     public final void queueForPacking(LevelChunk chunk) {
-        if (closed) {
+        queueDirtySections(chunk, -1L);
+    }
+
+    /**
+     * Queues a chunk for incremental dirty-section repacking (or full pack when {@code sectionMask == -1L}).
+     */
+    public final void queueDirtySections(LevelChunk chunk, long sectionMask) {
+        if (closed || chunk == null || sectionMask == 0L) {
             return;
         }
-        if (toPackMap.put(chunk.getPos(), chunk) == null) {
-            toPackQueue.add(chunk.getPos());
+        ChunkPos pos = chunk.getPos();
+        dirtySectionMasks.merge(pos, sectionMask, (oldMask, newMask) -> (oldMask == -1L || newMask == -1L) ? -1L : (oldMask | newMask));
+        if (toPackMap.put(pos, chunk) == null) {
+            toPackQueue.add(pos);
         }
     }
 
@@ -172,6 +195,14 @@ public final class CachedWorld implements ICachedWorld, Helper {
             return false;
         }
         return region.isCached(blockX & 511, blockZ & 511);
+    }
+
+    public final CachedChunk getChunk(int chunkX, int chunkZ) {
+        CachedRegion region = getRegion(chunkX >> 5, chunkZ >> 5);
+        if (region == null) {
+            return null;
+        }
+        return region.getChunk(chunkX & 31, chunkZ & 31);
     }
 
     public final boolean regionLoaded(int blockX, int blockZ) {
@@ -196,7 +227,6 @@ public final class CachedWorld implements ICachedWorld, Helper {
                     int regionZ = zoff + centerRegionZ;
                     CachedRegion region = getOrCreateRegion(regionX, regionZ);
                     if (region != null) {
-                        // TODO: 100% verify if this or addAll is faster.
                         res.addAll(region.getLocationsOf(block));
                     }
                 }
@@ -209,9 +239,13 @@ public final class CachedWorld implements ICachedWorld, Helper {
         return res;
     }
 
-    private void updateCachedChunk(CachedChunk chunk) {
+    void updateCachedChunk(CachedChunk chunk) {
         CachedRegion region = getOrCreateRegion(chunk.x >> 5, chunk.z >> 5);
         region.updateCachedChunk(chunk.x & 31, chunk.z & 31, chunk);
+        BiConsumer<Integer, Integer> listener = this.chunkInvalidationListener;
+        if (listener != null) {
+            listener.accept(chunk.x, chunk.z);
+        }
     }
 
     @Override
@@ -222,7 +256,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
                 if (region != null) {
                     region.removeExpired();
                 }
-            }); // even if we aren't saving to disk, still delete expired old chunks from RAM
+            });
             prune();
             return;
         }
@@ -250,31 +284,37 @@ public final class CachedWorld implements ICachedWorld, Helper {
     }
 
     /**
-     * Delete regions that are too far from the player
+     * Delete regions that are too far from the player.
      */
-    private synchronized void prune() {
+    private void prune() {
         if (!Baritone.settings().pruneRegionsFromRAM.value) {
             return;
         }
         BlockPos pruneCenter = guessPosition();
+        BiConsumer<Integer, Integer> listener = this.chunkInvalidationListener;
         for (CachedRegion region : allRegions()) {
             if (region == null) {
                 continue;
             }
-            // doubles, not ints: past ~46k blocks away distX * distX overflowed, so far away regions could stay in ram forever
             double distX = ((region.getX() << 9) + 256) - pruneCenter.getX();
             double distZ = ((region.getZ() << 9) + 256) - pruneCenter.getZ();
             double dist = Math.sqrt(distX * distX + distZ * distZ);
             if (dist > 1024) {
                 logDebug("Deleting cached region from ram");
-                cachedRegions.remove(getRegionID(region.getX(), region.getZ()));
+                cachedRegions.remove(getRegionID(region.getX(), region.getZ()), region);
+                if (listener != null) {
+                    int baseCx = region.getX() << 5;
+                    int baseCz = region.getZ() << 5;
+                    for (int cx = 0; cx < 32; cx++) {
+                        for (int cz = 0; cz < 32; cz++) {
+                            listener.accept(baseCx + cx, baseCz + cz);
+                        }
+                    }
+                }
             }
         }
     }
 
-    /**
-     * If we are still in this world and dimension, return player feet, otherwise return most recently modified chunk
-     */
     private BlockPos guessPosition() {
         for (IBaritone ibaritone : BaritoneAPI.getProvider().getAllBaritones()) {
             IWorldData data = ibaritone.getWorldProvider().getCurrentWorld();
@@ -301,7 +341,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
         return new BlockPos((mostRecentlyModified.x << 4) + 8, 0, (mostRecentlyModified.z << 4) + 8);
     }
 
-    private synchronized List<CachedRegion> allRegions() {
+    private List<CachedRegion> allRegions() {
         return new ArrayList<>(this.cachedRegions.values());
     }
 
@@ -310,7 +350,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
         long start = System.nanoTime() / 1000000L;
         allRegions().forEach(region -> {
             if (region != null) {
-                region.load(this.directory);
+                region.load(this.directory, true);
             }
         });
         long now = System.nanoTime() / 1000000L;
@@ -318,37 +358,30 @@ public final class CachedWorld implements ICachedWorld, Helper {
     }
 
     @Override
-    public final synchronized CachedRegion getRegion(int regionX, int regionZ) {
+    public final CachedRegion getRegion(int regionX, int regionZ) {
         return cachedRegions.get(getRegionID(regionX, regionZ));
     }
 
-    /**
-     * Returns the region at the specified region coordinates. If a
-     * region is not found, then a new one is created.
-     *
-     * @param regionX The region X coordinate
-     * @param regionZ The region Z coordinate
-     * @return The region located at the specified coordinates
-     */
     private CachedRegion getOrCreateRegion(int regionX, int regionZ) {
-        CachedRegion region = getRegion(regionX, regionZ);
+        long regionId = getRegionID(regionX, regionZ);
+        CachedRegion region = cachedRegions.get(regionId);
         if (region != null) {
             return region;
         }
-        // this used to load the file while holding the lock on the whole world, so the pathing thread asking
-        // isLoaded / getRegion for any region at all sat there until the gzip was done. same for the main thread
-        // in ExploreProcess. now the disk gets its own lock and the world lock is only held for the put
-        synchronized (diskLock) {
-            region = getRegion(regionX, regionZ); // somebody else could have loaded it while we waited
-            if (region != null) {
-                return region;
+        Object lock = regionLoadLocks.computeIfAbsent(regionId, k -> new Object());
+        synchronized (lock) {
+            try {
+                region = cachedRegions.get(regionId);
+                if (region != null) {
+                    return region;
+                }
+                CachedRegion newRegion = new CachedRegion(regionX, regionZ, dimension, dimensionId);
+                newRegion.load(this.directory, false);
+                CachedRegion raced = cachedRegions.putIfAbsent(regionId, newRegion);
+                return raced != null ? raced : newRegion;
+            } finally {
+                regionLoadLocks.remove(regionId, lock);
             }
-            CachedRegion newRegion = new CachedRegion(regionX, regionZ, dimension, dimensionId);
-            newRegion.load(this.directory);
-            synchronized (this) {
-                cachedRegions.put(getRegionID(regionX, regionZ), newRegion);
-            }
-            return newRegion;
         }
     }
 
@@ -356,8 +389,6 @@ public final class CachedWorld implements ICachedWorld, Helper {
         getOrCreateRegion(regionX, regionZ);
     }
 
-    // ExploreProcess asks about every chunk it's considering every tick, and each one in a region that isn't loaded
-    // yet used to get its own executor task (and its own thread, the executor doesn't queue). one per region is plenty
     public void tryLoadFromDiskAsync(int regionX, int regionZ) {
         long id = getRegionID(regionX, regionZ);
         if (!pendingLoads.add(id)) {
@@ -372,29 +403,13 @@ public final class CachedWorld implements ICachedWorld, Helper {
         });
     }
 
-    /**
-     * Returns the region ID based on the region coordinates. 0 will be
-     * returned if the specified region coordinates are out of bounds.
-     *
-     * @param regionX The region X coordinate
-     * @param regionZ The region Z coordinate
-     * @return The region ID
-     */
     private long getRegionID(int regionX, int regionZ) {
         if (!isRegionInWorld(regionX, regionZ)) {
             return 0;
         }
-
         return (long) regionX & 0xFFFFFFFFL | ((long) regionZ & 0xFFFFFFFFL) << 32;
     }
 
-    /**
-     * Returns whether or not the specified region coordinates is within the world bounds.
-     *
-     * @param regionX The region X coordinate
-     * @param regionZ The region Z coordinate
-     * @return Whether or not the region is in world bounds
-     */
     private boolean isRegionInWorld(int regionX, int regionZ) {
         return regionX <= REGION_MAX && regionX >= -REGION_MAX && regionZ <= REGION_MAX && regionZ >= -REGION_MAX;
     }
@@ -410,22 +425,28 @@ public final class CachedWorld implements ICachedWorld, Helper {
                         break;
                     }
                     LevelChunk chunk = toPackMap.remove(pos);
+                    Long maskObj = dirtySectionMasks.remove(pos);
                     if (chunk == null) {
-                        // toPackMap has soft values, so the chunk can be collected while it waits in the queue
-                        // and then queueForPacking queues its position a second time
                         continue;
                     }
                     if (toPackQueue.size() > Baritone.settings().chunkPackerQueueMaxSize.value) {
                         continue;
                     }
-                    CachedChunk cached = ChunkPacker.pack(chunk);
+                    long mask = maskObj != null ? maskObj : -1L;
+                    CachedChunk cached;
+                    if (mask != -1L) {
+                        CachedChunk existing = getChunk(pos.x(), pos.z());
+                        cached = existing != null
+                                ? ChunkPacker.repackDirtySections(existing, chunk, mask)
+                                : ChunkPacker.pack(chunk);
+                    } else {
+                        cached = ChunkPacker.pack(chunk);
+                    }
                     CachedWorld.this.updateCachedChunk(cached);
-                    //System.out.println("Processed chunk at " + chunk.x + "," + chunk.z);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
                 } catch (Throwable th) {
-                    // in the case of an exception, keep consuming from the queue so as not to leak memory
                     th.printStackTrace();
                 }
             }

@@ -1666,6 +1666,34 @@ public final class Settings {
     public final Setting<Integer> stuckWatchdogTicks = new Setting<>(25);
 
     /**
+     * Save cached chunk regions in the sparse 4-bit .bcr2 format with region string tables.
+     * Both .bcr2 and legacy .bcr files are always readable regardless of this setting.
+     */
+    public final Setting<Boolean> useBcr2Format = new Setting<>(true);
+
+    /**
+     * Use the Hierarchical Pathfinding A* (HPA*) chunk-portal graph to guide long-distance pathfinding
+     * across cached and loaded terrain around large barriers (oceans, walls, canyons).
+     */
+    public final Setting<Boolean> useHpaStar = new Setting<>(true);
+
+    /**
+     * Minimum horizontal distance in blocks before invoking HPA* macro chunk-portal guidance.
+     */
+    public final Setting<Integer> hpaMinDistance = new Setting<>(64);
+
+    /**
+     * Maintain a per-section inverted block index for loaded chunks so world scans (#mine, #farm, #goto)
+     * skip non-matching chunk sections in O(1).
+     */
+    public final Setting<Boolean> useSectionBlockIndex = new Setting<>(true);
+
+    /**
+     * Batch Baritone overlay draw calls into a single GPU upload and RenderPass per frame.
+     */
+    public final Setting<Boolean> batchOverlayRendering = new Setting<>(true);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

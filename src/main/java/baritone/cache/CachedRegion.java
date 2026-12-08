@@ -20,21 +20,38 @@ package baritone.cache;
 import baritone.Baritone;
 import baritone.api.cache.ICachedRegion;
 import baritone.api.utils.BlockUtils;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.dimension.DimensionType;
 
-import java.io.*;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
+ * Lock-free 32x32 chunk region storing immutable 4-bit {@link CachedChunk}s and supporting
+ * atomic {@code .bcr2} persistence with transparent legacy {@code .bcr} v1 read compatibility.
+ *
  * @author Brady
  * @since 8/3/2018
  */
@@ -44,46 +61,59 @@ public final class CachedRegion implements ICachedRegion {
     private static final byte CHUNK_PRESENT = 1;
 
     /**
-     * Magic value to detect invalid cache files, or incompatible cache files saved in an old version of Baritone
+     * Legacy v1 {@code .bcr} magic value.
      */
     public static final int CACHED_REGION_MAGIC = 456022911;
 
     /**
-     * All of the chunks in this region: A 32x32 array of them.
+     * Sparse 4-bit v2 {@code .bcr2} magic value ("BCR2").
      */
-    private final CachedChunk[][] chunks = new CachedChunk[32][32];
+    public static final int CACHED_REGION_MAGIC_V2 = 0x42435232;
+
+    public static final short BCR2_VERSION = 1;
 
     /**
-     * The region x coordinate
+     * All of the chunks in this region: a lock-free 32x32 array indexed by {@code (chunkX << 5) | chunkZ}.
      */
+    private final AtomicReferenceArray<CachedChunk> chunks = new AtomicReferenceArray<>(1024);
+
+    /**
+     * Serializes disk save/load operations on this region without ever blocking concurrent readers or chunk packing.
+     */
+    private final Object ioLock = new Object();
+
     private final int x;
-
-    /**
-     * The region z coordinate
-     */
     private final int z;
-
     private final DimensionType dimension;
-
     private final ResourceKey<Level> dimensionId;
 
     /**
-     * Has this region been modified since its most recent load or save
+     * Whether this region has unsaved modifications since its most recent load or save.
      */
-    private boolean hasUnsavedChanges;
+    private final AtomicBoolean hasUnsavedChanges = new AtomicBoolean(false);
 
     CachedRegion(int x, int z, DimensionType dimension, ResourceKey<Level> dimensionId) {
         this.x = x;
         this.z = z;
-        this.hasUnsavedChanges = false;
         this.dimension = dimension;
         this.dimensionId = dimensionId;
+    }
+
+    private static int chunkIndex(int cx, int cz) {
+        return (cx << 5) | cz;
+    }
+
+    public CachedChunk getChunk(int cx, int cz) {
+        if ((cx & ~31) != 0 || (cz & ~31) != 0) {
+            return null;
+        }
+        return chunks.get(chunkIndex(cx, cz));
     }
 
     @Override
     public final BlockState getBlock(int x, int y, int z) {
         int adjY = y - dimension.minY();
-        CachedChunk chunk = chunks[x >> 4][z >> 4];
+        CachedChunk chunk = chunks.get(chunkIndex(x >> 4, z >> 4));
         if (chunk != null) {
             return chunk.getBlock(x & 15, adjY, z & 15, dimension, dimensionId);
         }
@@ -92,277 +122,548 @@ public final class CachedRegion implements ICachedRegion {
 
     @Override
     public final boolean isCached(int x, int z) {
-        return chunks[x >> 4][z >> 4] != null;
+        return chunks.get(chunkIndex(x >> 4, z >> 4)) != null;
     }
 
     public final ArrayList<BlockPos> getLocationsOf(String block) {
         ArrayList<BlockPos> res = new ArrayList<>();
-        for (int chunkX = 0; chunkX < 32; chunkX++) {
-            for (int chunkZ = 0; chunkZ < 32; chunkZ++) {
-                if (chunks[chunkX][chunkZ] == null) {
-                    continue;
-                }
-                ArrayList<BlockPos> locs = chunks[chunkX][chunkZ].getAbsoluteBlocks(block);
-                if (locs != null) {
-                    res.addAll(locs);
-                }
+        for (int i = 0; i < 1024; i++) {
+            CachedChunk chunk = chunks.get(i);
+            if (chunk == null) {
+                continue;
+            }
+            ArrayList<BlockPos> locs = chunk.getAbsoluteBlocks(block);
+            if (locs != null) {
+                res.addAll(locs);
             }
         }
         return res;
     }
 
-    public final synchronized void updateCachedChunk(int chunkX, int chunkZ, CachedChunk chunk) {
-        this.chunks[chunkX][chunkZ] = chunk;
-        hasUnsavedChanges = true;
+    public final void updateCachedChunk(int chunkX, int chunkZ, CachedChunk chunk) {
+        this.chunks.set(chunkIndex(chunkX, chunkZ), chunk);
+        this.hasUnsavedChanges.set(true);
     }
 
-
-    public synchronized final void save(String directory) {
-        if (!hasUnsavedChanges) {
-            return;
-        }
-        removeExpired();
-        try {
-            Path path = Paths.get(directory);
-            if (!Files.exists(path)) {
-                Files.createDirectories(path);
-
-            }
-            System.out.println("Saving region " + x + "," + z + " to disk " + path);
-            Path regionFile = getRegionFile(path, this.x, this.z);
-            Path tempFile = regionFile.resolveSibling(regionFile.getFileName() + ".tmp");
-            try (
-                    FileOutputStream fileOut = new FileOutputStream(tempFile.toFile());
-                    GZIPOutputStream gzipOut = new GZIPOutputStream(fileOut, 16384);
-                    // the 16384 up there only buffers the compressed side. without this every writeUTF is its own
-                    // trip through deflate, and there's 262k of them for the overview alone
-                    DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gzipOut, 65536))
-            ) {
-                out.writeInt(CACHED_REGION_MAGIC);
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        CachedChunk chunk = this.chunks[x][z];
-                        if (chunk == null) {
-                            out.write(CHUNK_NOT_PRESENT);
-                        } else {
-                            out.write(CHUNK_PRESENT);
-                            byte[] chunkBytes = chunk.toByteArray();
-                            out.write(chunkBytes);
-                            // Messy, but fills the empty 0s that should be trailing to fill up the space.
-                            out.write(new byte[chunk.sizeInBytes - chunkBytes.length]);
-                        }
-                    }
-                }
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (chunks[x][z] != null) {
-                            for (int i = 0; i < 256; i++) {
-                                out.writeUTF(BlockUtils.blockToString(chunks[x][z].getOverview()[i].getBlock()));
-                            }
-                        }
-                    }
-                }
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (chunks[x][z] != null) {
-                            Map<String, List<BlockPos>> locs = chunks[x][z].getRelativeBlocks();
-                            out.writeShort(locs.entrySet().size());
-                            for (Map.Entry<String, List<BlockPos>> entry : locs.entrySet()) {
-                                out.writeUTF(entry.getKey());
-                                out.writeShort(entry.getValue().size());
-                                for (BlockPos pos : entry.getValue()) {
-                                    out.writeByte((byte) (pos.getZ() << 4 | pos.getX()));
-                                    out.writeInt(pos.getY()-dimension.minY());
-                                }
-                            }
-                        }
-                    }
-                }
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (chunks[x][z] != null) {
-                            out.writeLong(chunks[x][z].cacheTimestamp);
-                        }
-                    }
-                }
-            }
-            CacheFiles.moveIntoPlace(tempFile, regionFile);
-            hasUnsavedChanges = false;
-            System.out.println("Saved region successfully");
-        } catch (Exception ex) {
-            ex.printStackTrace();
+    public final void save(String directory) {
+        if (Baritone.settings().useBcr2Format.value) {
+            saveV2(directory);
+        } else {
+            saveLegacyV1(directory);
         }
     }
 
-    public synchronized void load(String directory) {
-        try {
-            Path path = Paths.get(directory);
-            if (!Files.exists(path)) {
-                Files.createDirectories(path);
-            }
-
-            Path regionFile = getRegionFile(path, this.x, this.z);
-            if (!Files.exists(regionFile)) {
+    void saveV2(String directory) {
+        synchronized (ioLock) {
+            if (!hasUnsavedChanges.compareAndSet(true, false)) {
                 return;
             }
-
-            System.out.println("Loading region " + x + "," + z + " from disk " + path);
-            long start = System.nanoTime() / 1000000L;
-
-            try (
-                    FileInputStream fileIn = new FileInputStream(regionFile.toFile());
-                    GZIPInputStream gzipIn = new GZIPInputStream(fileIn, 32768);
-                    // same as save, readUTF does two single byte reads for the length and each one was a whole inflate call
-                    DataInputStream in = new DataInputStream(new BufferedInputStream(gzipIn, 65536))
-            ) {
-                int magic = in.readInt();
-                if (magic != CACHED_REGION_MAGIC) {
-                    // in the future, if we change the format on disk
-                    // we can keep converters for the old format
-                    // by switching on the magic value, and either loading it normally, or loading through a converter.
-                    throw new IOException("Bad magic value " + magic);
+            removeExpired();
+            try {
+                Path path = Paths.get(directory);
+                if (!Files.exists(path)) {
+                    Files.createDirectories(path);
                 }
-                boolean[][] present = new boolean[32][32];
-                BitSet[][] bitSets = new BitSet[32][32];
-                Map<String, List<BlockPos>>[][] location = new Map[32][32];
-                BlockState[][][] overview = new BlockState[32][32][];
-                long[][] cacheTimestamp = new long[32][32];
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        int isChunkPresent = in.read();
-                        switch (isChunkPresent) {
-                            case CHUNK_PRESENT:
-                                byte[] bytes = new byte[CachedChunk.sizeInBytes(CachedChunk.size(dimension.height()))];
-                                in.readFully(bytes);
-                                bitSets[x][z] = BitSet.valueOf(bytes);
-                                location[x][z] = new HashMap<>();
-                                //this is top block in columns
-                                overview[x][z] = new BlockState[256];
-                                present[x][z] = true;
-                                break;
-                            case CHUNK_NOT_PRESENT:
-                                break;
-                            default:
-                                throw new IOException("Malformed stream");
-                        }
+                CachedChunk[] snapshot = new CachedChunk[1024];
+                long[] presentMask = new long[16];
+                int presentCount = 0;
+                for (int i = 0; i < 1024; i++) {
+                    CachedChunk c = this.chunks.get(i);
+                    if (c != null) {
+                        snapshot[i] = c;
+                        presentMask[i >>> 6] |= 1L << (i & 63);
+                        presentCount++;
                     }
                 }
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (present[x][z]) {
-                            for (int i = 0; i < 256; i++) {
-                                overview[x][z][i] = BlockUtils.stringToBlockRequired(in.readUTF()).defaultBlockState();
+                if (presentCount == 0) {
+                    return;
+                }
+
+                // Build region-wide string table once for all overview & special block identifiers
+                Object2IntOpenHashMap<String> stringToId = new Object2IntOpenHashMap<>();
+                stringToId.defaultReturnValue(-1);
+                List<String> stringTable = new ArrayList<>(64);
+                short[][] overviewIds = new short[1024][];
+                for (int i = 0; i < 1024; i++) {
+                    CachedChunk c = snapshot[i];
+                    if (c == null) {
+                        continue;
+                    }
+                    BlockState[] ov = c.getOverview();
+                    short[] ids = new short[256];
+                    for (int col = 0; col < 256; col++) {
+                        BlockState st = ov[col];
+                        String name = BlockUtils.blockToString(st == null ? Blocks.AIR : st.getBlock());
+                        ids[col] = (short) internString(name, stringToId, stringTable);
+                    }
+                    overviewIds[i] = ids;
+                    for (String specialKey : c.getRelativeBlocks().keySet()) {
+                        internString(specialKey, stringToId, stringTable);
+                    }
+                }
+
+                System.out.println("Saving region " + x + "," + z + " (.bcr2) to disk " + path);
+                Path regionFile = getRegionFileV2(path, this.x, this.z);
+                Path tempFile = regionFile.resolveSibling(regionFile.getFileName() + ".tmp");
+                int height = dimension.height();
+                int minY = dimension.minY();
+                int numSections = CachedChunk.sectionCount(height);
+                int secMaskBytes = (numSections + 7) >>> 3;
+                byte[] secMask = new byte[secMaskBytes];
+
+                try (
+                        FileOutputStream fileOut = new FileOutputStream(tempFile.toFile());
+                        GZIPOutputStream gzipOut = new GZIPOutputStream(fileOut, 16384);
+                        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gzipOut, 65536))
+                ) {
+                    // Header
+                    out.writeInt(CACHED_REGION_MAGIC_V2);
+                    out.writeShort(BCR2_VERSION);
+                    out.writeInt(minY);
+                    out.writeInt(height);
+                    out.writeShort(numSections);
+                    for (int w = 0; w < 16; w++) {
+                        out.writeLong(presentMask[w]);
+                    }
+
+                    // Block 1: Sparse 4-bit chunk sections (geometry first so BaritoneRegion can stop here)
+                    for (int i = 0; i < 1024; i++) {
+                        CachedChunk c = snapshot[i];
+                        if (c == null) {
+                            continue;
+                        }
+                        java.util.Arrays.fill(secMask, (byte) 0);
+                        int count = Math.min(numSections, c.getSectionCount());
+                        for (int s = 0; s < count; s++) {
+                            if (c.getSection(s) != null) {
+                                secMask[s >>> 3] |= (byte) (1 << (s & 7));
+                            }
+                        }
+                        out.write(secMask);
+                        for (int s = 0; s < count; s++) {
+                            byte[] sec = c.getSection(s);
+                            if (sec != null) {
+                                out.write(sec, 0, CachedChunk.SECTION_BYTES);
+                            }
+                        }
+                    }
+
+                    // Block 2: Region string table + per-chunk overview, special blocks, timestamps
+                    out.writeInt(stringTable.size());
+                    for (String s : stringTable) {
+                        out.writeUTF(s);
+                    }
+                    for (int i = 0; i < 1024; i++) {
+                        CachedChunk c = snapshot[i];
+                        if (c == null) {
+                            continue;
+                        }
+                        short[] ids = overviewIds[i];
+                        for (int col = 0; col < 256; col++) {
+                            out.writeShort(ids[col]);
+                        }
+                        Map<String, List<BlockPos>> locs = c.getRelativeBlocks();
+                        out.writeShort(locs.size());
+                        for (Map.Entry<String, List<BlockPos>> entry : locs.entrySet()) {
+                            out.writeShort(stringToId.getInt(entry.getKey()));
+                            List<BlockPos> positions = entry.getValue();
+                            out.writeInt(positions.size());
+                            for (BlockPos pos : positions) {
+                                out.writeByte((byte) ((pos.getZ() << 4) | pos.getX()));
+                                out.writeShort(pos.getY() - minY);
+                            }
+                        }
+                        out.writeLong(c.cacheTimestamp);
+                    }
+                }
+                CacheFiles.moveIntoPlace(tempFile, regionFile);
+                System.out.println("Saved region (.bcr2) successfully");
+            } catch (Exception ex) {
+                hasUnsavedChanges.set(true);
+                ex.printStackTrace();
+            }
+        }
+    }
+
+    private static int internString(String s, Object2IntOpenHashMap<String> map, List<String> table) {
+        int id = map.getInt(s);
+        if (id >= 0) {
+            return id;
+        }
+        id = table.size();
+        table.add(s);
+        map.put(s, id);
+        return id;
+    }
+
+    void saveLegacyV1(String directory) {
+        synchronized (ioLock) {
+            if (!hasUnsavedChanges.compareAndSet(true, false)) {
+                return;
+            }
+            removeExpired();
+            try {
+                Path path = Paths.get(directory);
+                if (!Files.exists(path)) {
+                    Files.createDirectories(path);
+                }
+                CachedChunk[] snapshot = new CachedChunk[1024];
+                for (int i = 0; i < 1024; i++) {
+                    snapshot[i] = this.chunks.get(i);
+                }
+                System.out.println("Saving region " + x + "," + z + " to disk " + path);
+                Path regionFile = getRegionFile(path, this.x, this.z);
+                Path tempFile = regionFile.resolveSibling(regionFile.getFileName() + ".tmp");
+                try (
+                        FileOutputStream fileOut = new FileOutputStream(tempFile.toFile());
+                        GZIPOutputStream gzipOut = new GZIPOutputStream(fileOut, 16384);
+                        DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gzipOut, 65536))
+                ) {
+                    out.writeInt(CACHED_REGION_MAGIC);
+                    for (int cx = 0; cx < 32; cx++) {
+                        for (int cz = 0; cz < 32; cz++) {
+                            CachedChunk chunk = snapshot[chunkIndex(cx, cz)];
+                            if (chunk == null) {
+                                out.write(CHUNK_NOT_PRESENT);
+                            } else {
+                                out.write(CHUNK_PRESENT);
+                                byte[] chunkBytes = chunk.toByteArray();
+                                out.write(chunkBytes);
+                                out.write(new byte[chunk.sizeInBytes - chunkBytes.length]);
+                            }
+                        }
+                    }
+                    for (int cx = 0; cx < 32; cx++) {
+                        for (int cz = 0; cz < 32; cz++) {
+                            CachedChunk chunk = snapshot[chunkIndex(cx, cz)];
+                            if (chunk != null) {
+                                for (int i = 0; i < 256; i++) {
+                                    BlockState st = chunk.getOverview()[i];
+                                    out.writeUTF(BlockUtils.blockToString(st == null ? Blocks.AIR : st.getBlock()));
+                                }
+                            }
+                        }
+                    }
+                    for (int cx = 0; cx < 32; cx++) {
+                        for (int cz = 0; cz < 32; cz++) {
+                            CachedChunk chunk = snapshot[chunkIndex(cx, cz)];
+                            if (chunk != null) {
+                                Map<String, List<BlockPos>> locs = chunk.getRelativeBlocks();
+                                out.writeShort(locs.entrySet().size());
+                                for (Map.Entry<String, List<BlockPos>> entry : locs.entrySet()) {
+                                    out.writeUTF(entry.getKey());
+                                    out.writeShort(entry.getValue().size());
+                                    for (BlockPos pos : entry.getValue()) {
+                                        out.writeByte((byte) (pos.getZ() << 4 | pos.getX()));
+                                        out.writeInt(pos.getY() - dimension.minY());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (int cx = 0; cx < 32; cx++) {
+                        for (int cz = 0; cz < 32; cz++) {
+                            CachedChunk chunk = snapshot[chunkIndex(cx, cz)];
+                            if (chunk != null) {
+                                out.writeLong(chunk.cacheTimestamp);
                             }
                         }
                     }
                 }
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (present[x][z]) {
-                            // 16 * 16 * 256 = 65536 so a short is enough
-                            // ^ haha jokes on leijurv, java doesn't have unsigned types so that isn't correct
-                            //   also why would you have more than 32767 special blocks in a chunk
-                            // haha double jokes on you now it works for 65535 not just 32767
-                            int numSpecialBlockTypes = in.readShort() & 0xffff;
-                            for (int i = 0; i < numSpecialBlockTypes; i++) {
-                                String blockName = in.readUTF();
-                                BlockUtils.stringToBlockRequired(blockName);
-                                List<BlockPos> locs = new ArrayList<>();
-                                location[x][z].put(blockName, locs);
-                                int numLocations = in.readShort() & 0xffff;
-                                if (numLocations == 0) {
-                                    // an entire chunk full of air can happen in the end
-                                    numLocations = 65536;
-                                }
-                                for (int j = 0; j < numLocations; j++) {
-                                    byte xz = in.readByte();
-                                    int X = xz & 0x0f;
-                                    int Z = (xz >>> 4) & 0x0f;
-                                    int Y = in.readInt();
-                                    locs.add(new BlockPos(X, Y+dimension.minY(), Z));
-                                }
-                            }
-                        }
+                CacheFiles.moveIntoPlace(tempFile, regionFile);
+                System.out.println("Saved region successfully");
+            } catch (Exception ex) {
+                hasUnsavedChanges.set(true);
+                ex.printStackTrace();
+            }
+        }
+    }
+
+    public void load(String directory) {
+        load(directory, false);
+    }
+
+    public void load(String directory, boolean overwriteExisting) {
+        synchronized (ioLock) {
+            try {
+                Path path = Paths.get(directory);
+                if (!Files.exists(path)) {
+                    Files.createDirectories(path);
+                }
+
+                Path v2File = getRegionFileV2(path, this.x, this.z);
+                if (Files.exists(v2File)) {
+                    loadV2(v2File, overwriteExisting);
+                    return;
+                }
+
+                Path v1File = getRegionFile(path, this.x, this.z);
+                if (Files.exists(v1File)) {
+                    loadLegacyV1(v1File, overwriteExisting);
+                }
+            } catch (Exception ex) {
+                ex.printStackTrace();
+            }
+        }
+    }
+
+    private void loadV2(Path regionFile, boolean overwriteExisting) throws IOException {
+        System.out.println("Loading region " + x + "," + z + " (.bcr2) from disk " + regionFile.getParent());
+        long start = System.nanoTime() / 1000000L;
+
+        try (
+                FileInputStream fileIn = new FileInputStream(regionFile.toFile());
+                GZIPInputStream gzipIn = new GZIPInputStream(fileIn, 32768);
+                DataInputStream in = new DataInputStream(new BufferedInputStream(gzipIn, 65536))
+        ) {
+            int magic = in.readInt();
+            if (magic != CACHED_REGION_MAGIC_V2) {
+                throw new IOException("Bad .bcr2 magic value " + magic);
+            }
+            short version = in.readShort();
+            if (version != BCR2_VERSION) {
+                throw new IOException("Unsupported .bcr2 version " + version);
+            }
+            int fileMinY = in.readInt();
+            int fileHeight = in.readInt();
+            int numSections = in.readUnsignedShort();
+            if (fileHeight != dimension.height() || fileMinY != dimension.minY() || numSections != CachedChunk.sectionCount(fileHeight)) {
+                throw new IOException("Dimension mismatch in .bcr2: file=(" + fileMinY + "," + fileHeight + "," + numSections
+                        + ") dim=(" + dimension.minY() + "," + dimension.height() + ")");
+            }
+
+            long[] presentMask = new long[16];
+            for (int w = 0; w < 16; w++) {
+                presentMask[w] = in.readLong();
+            }
+
+            int secMaskBytes = (numSections + 7) >>> 3;
+            byte[] secMask = new byte[secMaskBytes];
+            byte[][][] chunkSections = new byte[1024][][];
+
+            for (int i = 0; i < 1024; i++) {
+                if (((presentMask[i >>> 6] >>> (i & 63)) & 1L) == 0L) {
+                    continue;
+                }
+                in.readFully(secMask);
+                byte[][] secs = new byte[numSections][];
+                for (int s = 0; s < numSections; s++) {
+                    if ((secMask[s >>> 3] & (1 << (s & 7))) != 0) {
+                        byte[] sec = new byte[CachedChunk.SECTION_BYTES];
+                        in.readFully(sec);
+                        secs[s] = sec;
                     }
                 }
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (present[x][z]) {
-                            cacheTimestamp[x][z] = in.readLong();
-                        }
+                chunkSections[i] = secs;
+            }
+
+            int tableSize = in.readInt();
+            if (tableSize < 0 || tableSize > 65536) {
+                throw new IOException("Invalid .bcr2 string table size " + tableSize);
+            }
+            String[] stringTable = new String[tableSize];
+            BlockState[] blockStates = new BlockState[tableSize];
+            for (int i = 0; i < tableSize; i++) {
+                String name = in.readUTF();
+                stringTable[i] = name;
+                blockStates[i] = BlockUtils.stringToBlockRequired(name).defaultBlockState();
+            }
+
+            CachedChunk[] loaded = new CachedChunk[1024];
+            for (int i = 0; i < 1024; i++) {
+                if (chunkSections[i] == null) {
+                    continue;
+                }
+                BlockState[] overview = new BlockState[256];
+                for (int col = 0; col < 256; col++) {
+                    int id = in.readUnsignedShort();
+                    overview[col] = blockStates[id];
+                }
+                int numSpecialTypes = in.readUnsignedShort();
+                Map<String, List<BlockPos>> specials = numSpecialTypes == 0 ? new HashMap<>() : new HashMap<>(numSpecialTypes * 2);
+                for (int t = 0; t < numSpecialTypes; t++) {
+                    String blockName = stringTable[in.readUnsignedShort()];
+                    int numPositions = in.readInt();
+                    List<BlockPos> locs = new ArrayList<>(numPositions);
+                    for (int j = 0; j < numPositions; j++) {
+                        int xz = in.readUnsignedByte();
+                        int lx = xz & 0x0F;
+                        int lz = (xz >>> 4) & 0x0F;
+                        int shiftedY = in.readUnsignedShort();
+                        locs.add(new BlockPos(lx, shiftedY + fileMinY, lz));
+                    }
+                    specials.put(blockName, locs);
+                }
+                long timestamp = in.readLong();
+                int cx = (i >>> 5) + 32 * this.x;
+                int cz = (i & 31) + 32 * this.z;
+                loaded[i] = new CachedChunk(cx, cz, fileMinY, fileHeight, chunkSections[i], overview, specials, timestamp);
+            }
+
+            // Publish atomically only after full stream succeeded
+            for (int i = 0; i < 1024; i++) {
+                if (loaded[i] != null) {
+                    if (overwriteExisting) {
+                        this.chunks.set(i, loaded[i]);
+                    } else {
+                        this.chunks.compareAndSet(i, null, loaded[i]);
                     }
                 }
-                // only if the entire file was uncorrupted do we actually set the chunks
-                for (int x = 0; x < 32; x++) {
-                    for (int z = 0; z < 32; z++) {
-                        if (present[x][z]) {
-                            int regionX = this.x;
-                            int regionZ = this.z;
-                            int chunkX = x + 32 * regionX;
-                            int chunkZ = z + 32 * regionZ;
-                            this.chunks[x][z] = new CachedChunk(chunkX, chunkZ, dimension.minY(), dimension.height(), bitSets[x][z], overview[x][z], location[x][z], cacheTimestamp[x][z]);
+            }
+        }
+        removeExpired();
+        hasUnsavedChanges.set(false);
+        long end = System.nanoTime() / 1000000L;
+        System.out.println("Loaded region (.bcr2) successfully in " + (end - start) + "ms");
+    }
+
+    private void loadLegacyV1(Path regionFile, boolean overwriteExisting) throws IOException {
+        System.out.println("Loading region " + x + "," + z + " from disk " + regionFile.getParent());
+        long start = System.nanoTime() / 1000000L;
+
+        try (
+                FileInputStream fileIn = new FileInputStream(regionFile.toFile());
+                GZIPInputStream gzipIn = new GZIPInputStream(fileIn, 32768);
+                DataInputStream in = new DataInputStream(new BufferedInputStream(gzipIn, 65536))
+        ) {
+            int magic = in.readInt();
+            if (magic != CACHED_REGION_MAGIC) {
+                throw new IOException("Bad magic value " + magic);
+            }
+            boolean[][] present = new boolean[32][32];
+            BitSet[][] bitSets = new BitSet[32][32];
+            @SuppressWarnings("unchecked")
+            Map<String, List<BlockPos>>[][] location = new Map[32][32];
+            BlockState[][][] overview = new BlockState[32][32][];
+            long[][] cacheTimestamp = new long[32][32];
+            for (int cx = 0; cx < 32; cx++) {
+                for (int cz = 0; cz < 32; cz++) {
+                    int isChunkPresent = in.read();
+                    switch (isChunkPresent) {
+                        case CHUNK_PRESENT:
+                            byte[] bytes = new byte[CachedChunk.sizeInBytes(CachedChunk.size(dimension.height()))];
+                            in.readFully(bytes);
+                            bitSets[cx][cz] = BitSet.valueOf(bytes);
+                            location[cx][cz] = new HashMap<>();
+                            overview[cx][cz] = new BlockState[256];
+                            present[cx][cz] = true;
+                            break;
+                        case CHUNK_NOT_PRESENT:
+                            break;
+                        default:
+                            throw new IOException("Malformed stream");
+                    }
+                }
+            }
+            for (int cx = 0; cx < 32; cx++) {
+                for (int cz = 0; cz < 32; cz++) {
+                    if (present[cx][cz]) {
+                        for (int i = 0; i < 256; i++) {
+                            overview[cx][cz][i] = BlockUtils.stringToBlockRequired(in.readUTF()).defaultBlockState();
                         }
                     }
                 }
             }
-            removeExpired();
-            hasUnsavedChanges = false;
-            long end = System.nanoTime() / 1000000L;
-            System.out.println("Loaded region successfully in " + (end - start) + "ms");
-        } catch (Exception ex) { // corrupted files can cause NullPointerExceptions as well as IOExceptions
-            ex.printStackTrace();
+            for (int cx = 0; cx < 32; cx++) {
+                for (int cz = 0; cz < 32; cz++) {
+                    if (present[cx][cz]) {
+                        int numSpecialBlockTypes = in.readShort() & 0xffff;
+                        for (int i = 0; i < numSpecialBlockTypes; i++) {
+                            String blockName = in.readUTF();
+                            BlockUtils.stringToBlockRequired(blockName);
+                            List<BlockPos> locs = new ArrayList<>();
+                            location[cx][cz].put(blockName, locs);
+                            int numLocations = in.readShort() & 0xffff;
+                            if (numLocations == 0) {
+                                numLocations = 65536;
+                            }
+                            for (int j = 0; j < numLocations; j++) {
+                                byte xz = in.readByte();
+                                int lx = xz & 0x0f;
+                                int lz = (xz >>> 4) & 0x0f;
+                                int ly = in.readInt();
+                                locs.add(new BlockPos(lx, ly + dimension.minY(), lz));
+                            }
+                        }
+                    }
+                }
+            }
+            for (int cx = 0; cx < 32; cx++) {
+                for (int cz = 0; cz < 32; cz++) {
+                    if (present[cx][cz]) {
+                        cacheTimestamp[cx][cz] = in.readLong();
+                    }
+                }
+            }
+            for (int cx = 0; cx < 32; cx++) {
+                for (int cz = 0; cz < 32; cz++) {
+                    if (present[cx][cz]) {
+                        int chunkX = cx + 32 * this.x;
+                        int chunkZ = cz + 32 * this.z;
+                        CachedChunk chunk = new CachedChunk(chunkX, chunkZ, dimension.minY(), dimension.height(), bitSets[cx][cz], overview[cx][cz], location[cx][cz], cacheTimestamp[cx][cz]);
+                        int idx = chunkIndex(cx, cz);
+                        if (overwriteExisting) {
+                            this.chunks.set(idx, chunk);
+                        } else {
+                            this.chunks.compareAndSet(idx, null, chunk);
+                        }
+                    }
+                }
+            }
         }
+        removeExpired();
+        hasUnsavedChanges.set(false);
+        long end = System.nanoTime() / 1000000L;
+        System.out.println("Loaded region successfully in " + (end - start) + "ms");
     }
 
-    public synchronized final void removeExpired() {
+    public final void removeExpired() {
         long expiry = Baritone.settings().cachedChunksExpirySeconds.value;
         if (expiry < 0) {
             return;
         }
         long now = System.currentTimeMillis();
         long oldestAcceptableAge = now - expiry * 1000L;
-        for (int x = 0; x < 32; x++) {
-            for (int z = 0; z < 32; z++) {
-                if (this.chunks[x][z] != null && this.chunks[x][z].cacheTimestamp < oldestAcceptableAge) {
-                    System.out.println("Removing chunk " + (x + 32 * this.x) + "," + (z + 32 * this.z) + " because it was cached " + (now - this.chunks[x][z].cacheTimestamp) / 1000L + " seconds ago, and max age is " + expiry);
-                    this.chunks[x][z] = null;
-                }
+        for (int i = 0; i < 1024; i++) {
+            CachedChunk c = this.chunks.get(i);
+            if (c != null && c.cacheTimestamp < oldestAcceptableAge) {
+                int cx = i >>> 5;
+                int cz = i & 31;
+                System.out.println("Removing chunk " + (cx + 32 * this.x) + "," + (cz + 32 * this.z) + " because it was cached " + (now - c.cacheTimestamp) / 1000L + " seconds ago, and max age is " + expiry);
+                this.chunks.compareAndSet(i, c, null);
             }
         }
     }
 
-    public synchronized final CachedChunk mostRecentlyModified() {
+    public final CachedChunk mostRecentlyModified() {
         CachedChunk recent = null;
-        for (int x = 0; x < 32; x++) {
-            for (int z = 0; z < 32; z++) {
-                if (this.chunks[x][z] == null) {
-                    continue;
-                }
-                if (recent == null || this.chunks[x][z].cacheTimestamp > recent.cacheTimestamp) {
-                    recent = this.chunks[x][z];
-                }
+        for (int i = 0; i < 1024; i++) {
+            CachedChunk c = this.chunks.get(i);
+            if (c == null) {
+                continue;
+            }
+            if (recent == null || c.cacheTimestamp > recent.cacheTimestamp) {
+                recent = c;
             }
         }
         return recent;
     }
 
-    /**
-     * @return The region x coordinate
-     */
     @Override
     public final int getX() {
         return this.x;
     }
 
-    /**
-     * @return The region z coordinate
-     */
     @Override
     public final int getZ() {
         return this.z;
     }
 
-    private static Path getRegionFile(Path cacheDir, int regionX, int regionZ) {
+    static Path getRegionFile(Path cacheDir, int regionX, int regionZ) {
         return Paths.get(cacheDir.toString(), "r." + regionX + "." + regionZ + ".bcr");
+    }
+
+    static Path getRegionFileV2(Path cacheDir, int regionX, int regionZ) {
+        return Paths.get(cacheDir.toString(), "r." + regionX + "." + regionZ + ".bcr2");
     }
 }

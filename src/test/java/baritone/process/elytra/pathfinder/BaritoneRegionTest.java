@@ -169,4 +169,50 @@ public class BaritoneRegionTest {
         assertEquals(NetherPathfinder.Dimension.END, BaritoneRegion.dimensionOf("/a/b/the_end_256/cache"));
         assertNull(BaritoneRegion.dimensionOf("/a/b/somewhere/cache"));
     }
+
+    @Test
+    public void parsesBcr2RegionAndLoadsInNetherPathfinder() throws Exception {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(bytes); DataOutputStream out = new DataOutputStream(gz)) {
+            out.writeInt(baritone.cache.CachedRegion.CACHED_REGION_MAGIC_V2);
+            out.writeShort(baritone.cache.CachedRegion.BCR2_VERSION);
+            out.writeInt(0); // minY
+            out.writeInt(256); // height
+            out.writeShort(16); // numSections
+            long[] present = new long[16];
+            int idx = (3 << 5) | 5;
+            present[idx >>> 6] |= 1L << (idx & 63);
+            for (long w : present) {
+                out.writeLong(w);
+            }
+            // Section presence mask: only section 0 present (2 bytes for 16 sections)
+            out.writeByte(1);
+            out.writeByte(0);
+            byte[] sec0 = new byte[baritone.cache.CachedChunk.SECTION_BYTES];
+            baritone.cache.CachedChunk.setSectionNibble(sec0, 1, 2, 3, 3); // SOLID
+            baritone.cache.CachedChunk.setSectionNibble(sec0, 4, 2, 3, 7); // BOTTOM_SLAB (non-air -> solid for elytra)
+            out.write(sec0);
+        }
+
+        final Path dir = Files.createTempDirectory("np-bcr2");
+        final Path regions = dir.resolve("the_nether_128").resolve("cache");
+        Files.createDirectories(regions);
+        Files.write(regions.resolve("r.0.0.bcr2"), bytes.toByteArray());
+        try {
+            final NetherPathfinder ctx = new NetherPathfinder(1, regions.toString(), NetherPathfinder.Dimension.NETHER, 128);
+            assertTrue(ctx.tryLoadRegion(3, 5) > 0);
+            Chunk c = ctx.getChunk(3, 5);
+            assertNotNull(c);
+            assertTrue(c.isSolid(1, 2, 3));
+            assertTrue(c.isSolid(4, 2, 3));
+            assertFalse(c.isSolid(2, 2, 3));
+            assertFalse(c.isSolid(7, 2, 3));
+            assertTrue(c.isEmptyX16(64));
+        } finally {
+            Files.deleteIfExists(regions.resolve("r.0.0.bcr2"));
+            Files.deleteIfExists(regions);
+            Files.deleteIfExists(regions.getParent());
+            Files.deleteIfExists(dir);
+        }
+    }
 }

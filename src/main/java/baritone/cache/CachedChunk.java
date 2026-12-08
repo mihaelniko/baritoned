@@ -19,6 +19,7 @@ package baritone.cache;
 
 import baritone.api.utils.BlockUtils;
 import baritone.utils.pathing.PathingBlockType;
+import baritone.utils.pathing.PathingBlockType4;
 import com.google.common.collect.ImmutableSet;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
@@ -36,10 +37,25 @@ import java.util.List;
 import java.util.Map;
 
 /**
+ * Immutable cached representation of a single 16xHx16 chunk using sparse 4-bit per-section nibble storage
+ * ({@link PathingBlockType4}), surface overview blocks, heightmap, and tracked special block coordinates.
+ *
  * @author Brady
  * @since 8/3/2018
  */
 public final class CachedChunk {
+
+    public static final int SECTION_BYTES = 2048; // 16 * 16 * 16 blocks * 4 bits / 8
+
+    // In legacy BitSet layout: bit index is bits[0] (high bit 0b10), bit index+1 is bits[1] (low bit 0b01).
+    // Thus raw 2-bit little-endian extraction (word >>> index) & 3 yields:
+    // 0b00 -> AIR (0), 0b01 -> AVOID (2), 0b10 -> WATER (1), 0b11 -> SOLID (3).
+    private static final int[] BITSET_PAIR_TO_CODE4 = {
+            PathingBlockType4.AIR.code,
+            PathingBlockType4.LAVA_OR_FLOWING.code,
+            PathingBlockType4.WATER.code,
+            PathingBlockType4.SOLID.code
+    };
 
     public static final ImmutableSet<Block> BLOCKS_TO_KEEP_TRACK_OF = new ImmutableSet.Builder<Block>()
         .add(
@@ -84,17 +100,16 @@ public final class CachedChunk {
         .addAll(Blocks.BED.asList())
         .build();
 
+    public final int minY;
     public final int height;
 
     /**
-     * The size of the chunk data in bits. Equal to 16 KiB.
-     * <p>
-     * Chunks are 16x16xH, each block requires 2 bits.
+     * Legacy 2-bit chunk data size in bits (kept for {@code .bcr} v1 compatibility).
      */
     public final int size;
 
     /**
-     * The size of the chunk data in bytes. Equal to 16 KiB for 256 height.
+     * Legacy 2-bit chunk data size in bytes (kept for {@code .bcr} v1 compatibility).
      */
     public final int sizeInBytes;
 
@@ -109,11 +124,11 @@ public final class CachedChunk {
     public final int z;
 
     /**
-     * The actual raw data of this packed chunk.
-     * <p>
-     * Each block is expressed as 2 bits giving a total of 16 KiB
+     * Sparse per-16x16x16 section 4-bit nibble arrays. All-air sections are {@code null}.
+     * Nibble index inside a section: {@code n = (yLocal << 8) | (z << 4) | x};
+     * byte index {@code n >>> 1}, low nibble for even {@code x}, high nibble for odd {@code x}.
      */
-    private final BitSet data;
+    private final byte[][] sections;
 
     private final Int2ObjectOpenHashMap<String> special;
 
@@ -139,8 +154,9 @@ public final class CachedChunk {
 
         this.x = x;
         this.z = z;
+        this.minY = minY;
         this.height = height;
-        this.data = data;
+        this.sections = convertBitSetToSections(data, height);
         this.overview = overview;
         this.heightMap = new int[256];
         this.specialBlockLocations = specialBlockLocations;
@@ -151,7 +167,32 @@ public final class CachedChunk {
             this.special = new Int2ObjectOpenHashMap<>();
             setSpecial(minY);
         }
-        calculateHeightMap();
+        calculateHeightMapFromSections(this.sections, this.height, this.heightMap);
+    }
+
+    CachedChunk(int x, int z, int minY, int height, byte[][] sections, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp) {
+        int expectedSections = (height + 15) >>> 4;
+        if (sections.length != expectedSections) {
+            throw new IllegalArgumentException("Expected " + expectedSections + " sections for height " + height + ", got " + sections.length);
+        }
+        this.size = size(height);
+        this.sizeInBytes = sizeInBytes(size);
+        this.x = x;
+        this.z = z;
+        this.minY = minY;
+        this.height = height;
+        this.sections = sections;
+        this.overview = overview;
+        this.heightMap = new int[256];
+        this.specialBlockLocations = specialBlockLocations;
+        this.cacheTimestamp = cacheTimestamp;
+        if (specialBlockLocations.isEmpty()) {
+            this.special = null;
+        } else {
+            this.special = new Int2ObjectOpenHashMap<>();
+            setSpecial(minY);
+        }
+        calculateHeightMapFromSections(this.sections, this.height, this.heightMap);
     }
 
     public static int size(int dimension_height) {
@@ -160,6 +201,82 @@ public final class CachedChunk {
 
     public static int sizeInBytes(int size) {
         return size / 8;
+    }
+
+    public static int sectionCount(int height) {
+        return (height + 15) >>> 4;
+    }
+
+    public static int getSectionNibble(byte[] section, int x, int yLocal, int z) {
+        int idx = (yLocal << 8) | (z << 4) | x;
+        int b = section[idx >>> 1] & 0xFF;
+        return (idx & 1) == 0 ? (b & 0xF) : (b >>> 4);
+    }
+
+    public static void setSectionNibble(byte[] section, int x, int yLocal, int z, int code) {
+        int idx = (yLocal << 8) | (z << 4) | x;
+        int byteIdx = idx >>> 1;
+        if ((idx & 1) == 0) {
+            section[byteIdx] = (byte) ((section[byteIdx] & 0xF0) | (code & 0xF));
+        } else {
+            section[byteIdx] = (byte) ((section[byteIdx] & 0x0F) | ((code & 0xF) << 4));
+        }
+    }
+
+    private static byte[][] convertBitSetToSections(BitSet data, int height) {
+        int numSections = sectionCount(height);
+        byte[][] sections = new byte[numSections][];
+        long[] words = data.toLongArray();
+        if (words.length == 0) {
+            return sections;
+        }
+        int maxY = Math.min(height, (words.length + 7) >>> 3);
+        for (int y = 0; y < maxY; y++) {
+            int secIdx = y >>> 4;
+            int yLocal = y & 15;
+            byte[] sec = sections[secIdx];
+            int wordBase = y << 3;
+            for (int w = 0; w < 8; w++) {
+                int wi = wordBase | w;
+                if (wi >= words.length) {
+                    break;
+                }
+                long word = words[wi];
+                if (word == 0L) {
+                    continue;
+                }
+                if (sec == null) {
+                    sec = new byte[SECTION_BYTES];
+                    sections[secIdx] = sec;
+                }
+                int zEven = w << 1;
+                int zOdd = zEven | 1;
+                int rowEvenBase = ((yLocal << 8) | (zEven << 4)) >>> 1;
+                int rowOddBase = ((yLocal << 8) | (zOdd << 4)) >>> 1;
+                // Lower 32 bits of word: z = zEven, x = 0..15 (2 bits each)
+                for (int pair = 0; pair < 8; pair++) {
+                    int shift = pair << 2;
+                    int c0 = BITSET_PAIR_TO_CODE4[(int) ((word >>> shift) & 3L)];
+                    int c1 = BITSET_PAIR_TO_CODE4[(int) ((word >>> (shift + 2)) & 3L)];
+                    if ((c0 | c1) != 0) {
+                        sec[rowEvenBase + pair] = (byte) (c0 | (c1 << 4));
+                    }
+                }
+                // Upper 32 bits of word: z = zOdd, x = 0..15 (2 bits each)
+                long hi = word >>> 32;
+                if (hi != 0L) {
+                    for (int pair = 0; pair < 8; pair++) {
+                        int shift = pair << 2;
+                        int c0 = BITSET_PAIR_TO_CODE4[(int) ((hi >>> shift) & 3L)];
+                        int c1 = BITSET_PAIR_TO_CODE4[(int) ((hi >>> (shift + 2)) & 3L)];
+                        if ((c0 | c1) != 0) {
+                            sec[rowOddBase + pair] = (byte) (c0 | (c1 << 4));
+                        }
+                    }
+                }
+            }
+        }
+        return sections;
     }
 
     private void setSpecial(int minY) {
@@ -173,55 +290,101 @@ public final class CachedChunk {
         }
     }
 
-    public final BlockState getBlock(int x, int y, int z, DimensionType dimension, ResourceKey<Level> dimensionId) {
-        int index = getPositionIndex(x, y, z);
-        PathingBlockType type = getType(index);
-        int internalPos = z << 4 | x;
-        if (heightMap[internalPos] == y && type != PathingBlockType.AVOID) {
-            // if the top block in a column is water, we cache it as AVOID but we don't want to just return default state water (which is not flowing) beacuse then it would try to path through it
+    public int getBlockType4(int x, int adjY, int z) {
+        if (adjY < 0 || adjY >= height) {
+            return PathingBlockType4.AIR.code;
+        }
+        byte[] sec = sections[adjY >>> 4];
+        if (sec == null) {
+            return PathingBlockType4.AIR.code;
+        }
+        return getSectionNibble(sec, x & 15, adjY & 15, z & 15);
+    }
 
-            // we have this exact block, it's a surface block
-            /*System.out.println("Saying that " + x + "," + y + "," + z + " is " + state);
-            if (!Minecraft.getInstance().world.getBlockState(new BlockPos(x + this.x * 16, y, z + this.z * 16)).getBlock().equals(state.getBlock())) {
-                throw new IllegalStateException("failed " + Minecraft.getInstance().world.getBlockState(new BlockPos(x + this.x * 16, y, z + this.z * 16)).getBlock() + " " + state.getBlock() + " " + (x + this.x * 16) + " " + y + " " + (z + this.z * 16));
-            }*/
+    public int getSectionCount() {
+        return sections.length;
+    }
+
+    byte[] getSection(int sectionIdx) {
+        return sections[sectionIdx];
+    }
+
+    byte[][] copySectionsSpine() {
+        return sections.clone();
+    }
+
+    public int getHeightAt(int x, int z) {
+        return heightMap[((z & 15) << 4) | (x & 15)];
+    }
+
+    public final BlockState getBlock(int x, int y, int z, DimensionType dimension, ResourceKey<Level> dimensionId) {
+        if (y < 0 || y >= height) {
+            return Blocks.AIR.defaultBlockState();
+        }
+        int code = getBlockType4(x, y, z);
+        int internalPos = (z << 4) | x;
+        if (heightMap[internalPos] == y
+                && code != PathingBlockType4.LAVA_OR_FLOWING.code
+                && code != PathingBlockType4.AIR.code
+                && overview[internalPos] != null) {
+            // Surface block: return exact overview BlockState except when flagged as flowing/lava hazard.
             return overview[internalPos];
         }
         if (special != null) {
-            String str = special.get(index);
+            String str = special.get(getPositionIndex(x, y, z));
             if (str != null) {
                 return BlockUtils.stringToBlockRequired(str).defaultBlockState();
             }
         }
+        return PathingBlockType4.toBlockState(code, y, dimension, dimensionId);
+    }
 
-        if (type == PathingBlockType.SOLID) {
-            if (y == dimension.logicalHeight() - 1 && dimension.hasCeiling()) {
-                // nether roof is always unbreakable
-                return Blocks.BEDROCK.defaultBlockState();
+    static void calculateHeightMapFromSections(byte[][] sections, int height, int[] heightMap) {
+        Arrays.fill(heightMap, 0);
+        boolean[] found = new boolean[256];
+        int left = 256;
+        for (int secIdx = sections.length - 1; secIdx >= 0 && left > 0; secIdx--) {
+            byte[] sec = sections[secIdx];
+            if (sec == null) {
+                continue;
             }
-
-            if ((dimensionId == Level.OVERWORLD || dimensionId == Level.NETHER) && y < 5) {
-                // solid blocks below 5 are commonly bedrock
-                // however, returning bedrock always would be a little yikes
-                // discourage paths that include breaking blocks below 5 a little more heavily just so that it takes paths breaking what's known to be stone (at 5 or above) instead of what could maybe be bedrock (below 5)
-                return Blocks.OBSIDIAN.defaultBlockState();
+            int yBase = secIdx << 4;
+            int maxLocalY = Math.min(15, height - 1 - yBase);
+            for (int yLocal = maxLocalY; yLocal >= 0 && left > 0; yLocal--) {
+                int y = yBase | yLocal;
+                int layerOffset = yLocal << 7; // (yLocal << 8) >>> 1 = 128 bytes per Y layer
+                for (int z = 0; z < 16; z++) {
+                    int rowByteBase = layerOffset | (z << 3);
+                    int colBase = z << 4;
+                    for (int pair = 0; pair < 8; pair++) {
+                        int b = sec[rowByteBase + pair] & 0xFF;
+                        if (b == 0) {
+                            continue;
+                        }
+                        int xEven = pair << 1;
+                        if ((b & 0x0F) != 0) {
+                            int col = colBase | xEven;
+                            if (!found[col]) {
+                                found[col] = true;
+                                heightMap[col] = y;
+                                left--;
+                            }
+                        }
+                        if ((b & 0xF0) != 0) {
+                            int col = colBase | (xEven + 1);
+                            if (!found[col]) {
+                                found[col] = true;
+                                heightMap[col] = y;
+                                left--;
+                            }
+                        }
+                    }
+                }
             }
         }
-        return ChunkPacker.pathingTypeToBlock(type, dimension, dimensionId);
     }
 
-    private PathingBlockType getType(int index) {
-        return PathingBlockType.fromBits(data.get(index), data.get(index + 1));
-    }
-
-    private void calculateHeightMap() {
-        calculateHeightMap(data, height, heightMap);
-    }
-
-    // highest non air y of every column (z << 4 | x), 0 if the whole column is air
-    // this used to be two BitSet.get per block per column from the top down, so ~130k calls for a chunk with its
-    // surface at y=64. and it runs for all 1024 chunks every time a region loads, plus twice per pack
-    // a y layer is 8 longs though, 2 bits per column, so do a whole layer of 32 columns per long instead
+    // Retained for backward compatibility and CachedChunkHeightMapTest.
     static void calculateHeightMap(BitSet data, int height, int[] heightMap) {
         Arrays.fill(heightMap, 0);
         long[] words = data.toLongArray(); // trailing zero words are cut off, those are air anyway
@@ -261,43 +424,68 @@ public final class CachedChunk {
     }
 
     public final ArrayList<BlockPos> getAbsoluteBlocks(String blockType) {
-        if (specialBlockLocations.get(blockType) == null) {
+        List<BlockPos> rel = specialBlockLocations.get(blockType);
+        if (rel == null) {
             return null;
         }
-        ArrayList<BlockPos> res = new ArrayList<>();
-        for (BlockPos pos : specialBlockLocations.get(blockType)) {
+        ArrayList<BlockPos> res = new ArrayList<>(rel.size());
+        for (BlockPos pos : rel) {
             res.add(new BlockPos(pos.getX() + x * 16, pos.getY(), pos.getZ() + z * 16));
         }
         return res;
     }
 
     /**
-     * @return Returns the raw packed chunk data as a byte array
+     * Exports this chunk in the legacy 2-bit {@code .bcr} byte array layout.
      */
     public final byte[] toByteArray() {
-        return this.data.toByteArray();
+        BitSet bits = new BitSet(size);
+        for (int secIdx = 0; secIdx < sections.length; secIdx++) {
+            byte[] sec = sections[secIdx];
+            if (sec == null) {
+                continue;
+            }
+            int yBase = secIdx << 4;
+            int maxLocalY = Math.min(16, height - yBase);
+            for (int yLocal = 0; yLocal < maxLocalY; yLocal++) {
+                int y = yBase | yLocal;
+                int layerBase = yLocal << 7;
+                for (int z = 0; z < 16; z++) {
+                    int rowBase = layerBase | (z << 3);
+                    for (int pair = 0; pair < 8; pair++) {
+                        int b = sec[rowBase + pair] & 0xFF;
+                        if (b == 0) {
+                            continue;
+                        }
+                        int xEven = pair << 1;
+                        int lo = b & 0x0F;
+                        if (lo != 0) {
+                            boolean[] legacyBits = PathingBlockType4.toLegacy2Bit(lo).getBits();
+                            int idx = getPositionIndex(xEven, y, z);
+                            bits.set(idx, legacyBits[0]);
+                            bits.set(idx + 1, legacyBits[1]);
+                        }
+                        int hi = b >>> 4;
+                        if (hi != 0) {
+                            boolean[] legacyBits = PathingBlockType4.toLegacy2Bit(hi).getBits();
+                            int idx = getPositionIndex(xEven + 1, y, z);
+                            bits.set(idx, legacyBits[0]);
+                            bits.set(idx + 1, legacyBits[1]);
+                        }
+                    }
+                }
+            }
+        }
+        return bits.toByteArray();
     }
 
     /**
-     * Returns the raw bit index of the specified position
-     *
-     * @param x The x position
-     * @param y The y position
-     * @param z The z position
-     * @return The bit index
+     * Returns the raw legacy 2-bit bit index of the specified position.
      */
     public static int getPositionIndex(int x, int y, int z) {
         return (x << 1) | (z << 5) | (y << 9);
     }
 
-    /**
-     * Validates the size of an input {@link BitSet} containing the raw
-     * packed chunk data. Sizes that exceed {@link CachedChunk#size} are
-     * considered invalid, and thus, an exception will be thrown.
-     *
-     * @param data The raw data
-     * @throws IllegalArgumentException if the bitset size exceeds the maximum size
-     */
     private void validateSize(BitSet data) {
         if (data.size() > size) {
             throw new IllegalArgumentException("BitSet of invalid length provided");

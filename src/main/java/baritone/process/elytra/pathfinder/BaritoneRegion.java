@@ -17,6 +17,7 @@
 
 package baritone.process.elytra.pathfinder;
 
+import baritone.cache.CachedChunk;
 import baritone.cache.CachedRegion;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -26,7 +27,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.zip.GZIPInputStream;
 
-/** Reads the chunks of one of Baritone's cached region files ({@code r.X.Z.bcr}). */
+/**
+ * Reads the chunks of one of Baritone's cached region files ({@code r.X.Z.bcr2} or legacy {@code r.X.Z.bcr}).
+ */
 final class BaritoneRegion {
 
     /** What the reader hands each chunk it finds. */
@@ -55,15 +58,22 @@ final class BaritoneRegion {
         return Paths.get(dir, "r." + regionX + "." + regionZ + ".bcr");
     }
 
-    /** Reads the region file for (regionX, regionZ) under dir, if there is one. Returns whether a file was read. */
+    static Path regionFileV2(String dir, int regionX, int regionZ) {
+        return Paths.get(dir, "r." + regionX + "." + regionZ + ".bcr2");
+    }
+
+    /** Reads the region file for (regionX, regionZ) under dir, preferring {@code .bcr2} over {@code .bcr}. */
     static boolean load(String dir, int regionX, int regionZ, ChunkSink sink) {
         final NetherPathfinder.Dimension dim = dimensionOf(dir);
         if (dim == null) {
             return false;
         }
-        final Path file = regionFile(dir, regionX, regionZ);
+        Path file = regionFileV2(dir, regionX, regionZ);
         if (!Files.isRegularFile(file)) {
-            return false;
+            file = regionFile(dir, regionX, regionZ);
+            if (!Files.isRegularFile(file)) {
+                return false;
+            }
         }
         try (InputStream in = new GZIPInputStream(Files.newInputStream(file), 1 << 16)) {
             parse(in, regionX, regionZ, dim, sink);
@@ -73,10 +83,14 @@ final class BaritoneRegion {
         return true;
     }
 
-    /** Parses an already decompressed region stream. */
+    /** Parses an already decompressed {@code .bcr2} or legacy {@code .bcr} region stream. */
     static void parse(InputStream raw, int regionX, int regionZ, NetherPathfinder.Dimension dimension, ChunkSink sink) throws IOException {
         final DataInputStream in = new DataInputStream(raw);
         final int magic = in.readInt();
+        if (magic == CachedRegion.CACHED_REGION_MAGIC_V2) {
+            parseV2(in, regionX, regionZ, sink);
+            return;
+        }
         if (magic != CachedRegion.CACHED_REGION_MAGIC) {
             System.err.println("[nether-pathfinder] bad magic for baritone region " + regionX + "," + regionZ);
             return;
@@ -88,9 +102,69 @@ final class BaritoneRegion {
                 final int present = in.readByte();
                 if (present == 1) {
                     in.readFully(data);
-                    sink.accept(x + 32 * regionX, z + 32 * regionZ, parseChunk(height, data));
+                    sink.accept(x + 32 * regionX, z + 32 * regionZ, parseChunkV1(height, data));
                 }
             }
+        }
+    }
+
+    private static void parseV2(DataInputStream in, int regionX, int regionZ, ChunkSink sink) throws IOException {
+        final short version = in.readShort();
+        if (version != CachedRegion.BCR2_VERSION) {
+            System.err.println("[nether-pathfinder] unsupported .bcr2 version " + version);
+            return;
+        }
+        in.readInt(); // minY
+        final int height = in.readInt();
+        final int numSections = in.readUnsignedShort();
+        final long[] presentMask = new long[16];
+        for (int w = 0; w < 16; w++) {
+            presentMask[w] = in.readLong();
+        }
+        final byte[] secMask = new byte[(numSections + 7) >>> 3];
+        final byte[] secBuf = new byte[CachedChunk.SECTION_BYTES];
+        final int maxY = Math.min(height, 384);
+
+        for (int i = 0; i < 1024; i++) {
+            if (((presentMask[i >>> 6] >>> (i & 63)) & 1L) == 0L) {
+                continue;
+            }
+            in.readFully(secMask);
+            final Chunk chunk = new Chunk();
+            for (int s = 0; s < numSections; s++) {
+                if ((secMask[s >>> 3] & (1 << (s & 7))) == 0) {
+                    continue;
+                }
+                in.readFully(secBuf);
+                int yBase = s << 4;
+                if (yBase >= maxY) {
+                    continue;
+                }
+                int maxLocalY = Math.min(16, maxY - yBase);
+                for (int yLocal = 0; yLocal < maxLocalY; yLocal++) {
+                    int y = yBase | yLocal;
+                    int layerBase = yLocal << 7;
+                    for (int z = 0; z < 16; z++) {
+                        int rowBase = layerBase | (z << 3);
+                        for (int pair = 0; pair < 8; pair++) {
+                            int b = secBuf[rowBase + pair] & 0xFF;
+                            if (b == 0) {
+                                continue;
+                            }
+                            int xEven = pair << 1;
+                            if ((b & 0x0F) != 0) {
+                                chunk.setBlock(xEven, y, z, true);
+                            }
+                            if ((b & 0xF0) != 0) {
+                                chunk.setBlock(xEven + 1, y, z, true);
+                            }
+                        }
+                    }
+                }
+            }
+            int cx = (i >>> 5) + 32 * regionX;
+            int cz = (i & 31) + 32 * regionZ;
+            sink.accept(cx, cz, chunk);
         }
     }
 
@@ -98,16 +172,11 @@ final class BaritoneRegion {
         return (x << 1) | (z << 5) | (y << 9);
     }
 
-    /**
-     * The two bits at bit index i, as {@code BitSet.toByteArray()} lays them out: bit n is in byte
-     * n / 8 at position n % 8, the lowest bit first. The native reader took a byte's bits from the
-     * top down, which mirrored every aligned run of four blocks along x.
-     */
     private static int get2Bits(int i, byte[] data) {
         return (data[i / 8] >> (i % 8)) & 0b11;
     }
 
-    private static Chunk parseChunk(int height, byte[] data) {
+    private static Chunk parseChunkV1(int height, byte[] data) {
         final Chunk chunk = new Chunk();
         for (int y = 0; y < height; y++) {
             for (int z = 0; z < 16; z++) {
