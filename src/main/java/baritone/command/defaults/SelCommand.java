@@ -41,7 +41,7 @@ import baritone.api.utils.BlockOptionalMeta;
 import baritone.api.utils.BlockOptionalMetaLookup;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.IRenderer;
-import baritone.utils.schematic.StaticSchematic;
+import baritone.utils.schematic.SparseSchematic;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
@@ -219,15 +219,15 @@ public class SelCommand extends Command {
             for (ISelection selection : selections) {
                 Vec3i size = selection.size();
                 BetterBlockPos min = selection.min();
-                BlockState[][][] blockstates = new BlockState[size.getX()][size.getZ()][size.getY()];
+                SparseSchematic.Builder builder = new SparseSchematic.Builder(size.getX(), size.getY(), size.getZ());
                 for (int x = 0; x < size.getX(); x++) {
                     for (int y = 0; y < size.getY(); y++) {
                         for (int z = 0; z < size.getZ(); z++) {
-                            blockstates[x][z][y] = bsi.get0(min.x + x, min.y + y, min.z + z);
+                            builder.set(x, y, z, bsi.get0(min.x + x, min.y + y, min.z + z));
                         }
                     }
                 }
-                ISchematic schematic = new StaticSchematic(blockstates);
+                ISchematic schematic = builder.build();
                 composite.put(schematic, min.x - origin.x, min.y - origin.y, min.z - origin.z);
             }
             clipboard = composite;

@@ -17,9 +17,8 @@
 
 package baritone.utils.schematic.format.defaults;
 
-import baritone.utils.schematic.StaticSchematic;
-import baritone.utils.type.VarInt;
-import it.unimi.dsi.fastutil.ints.Int2ObjectArrayMap;
+import baritone.utils.schematic.SparseSchematic;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -36,67 +35,93 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
+ * Supports Sponge Schematic Specification v1, v2, and v3, streaming directly into a
+ * {@link SparseSchematic} without allocating dense intermediate block arrays.
+ *
  * @author Brady
  * @since 12/27/2019
  */
-public final class SpongeSchematic extends StaticSchematic {
+public final class SpongeSchematic extends SparseSchematic {
 
     public SpongeSchematic(CompoundTag nbt) {
-        this.x = nbt.getInt("Width").orElse(0);
-        this.y = nbt.getInt("Height").orElse(0);
-        this.z = nbt.getInt("Length").orElse(0);
-        this.states = new BlockState[this.x][this.z][this.y];
+        super();
+        CompoundTag root = nbt.getCompound("Schematic").orElse(nbt);
+        int version = root.getInt("Version").orElse(2);
+        int width = root.getInt("Width").orElse(0);
+        int height = root.getInt("Height").orElse(0);
+        int length = root.getInt("Length").orElse(0);
 
-        Int2ObjectArrayMap<BlockState> palette = new Int2ObjectArrayMap<>();
-        CompoundTag paletteTag = nbt.getCompound("Palette").orElse(new CompoundTag());
+        CompoundTag paletteTag;
+        byte[] rawBlockData;
+        if (version >= 3 && root.contains("Blocks")) {
+            CompoundTag blocksTag = root.getCompound("Blocks").orElseThrow(
+                    () -> new IllegalArgumentException("Sponge v3 schematic missing Blocks compound"));
+            paletteTag = blocksTag.getCompound("Palette").orElse(new CompoundTag());
+            rawBlockData = blocksTag.getByteArray("Data").orElseThrow(
+                    () -> new IllegalArgumentException("Sponge v3 schematic missing Blocks.Data"));
+        } else {
+            paletteTag = root.getCompound("Palette").orElse(new CompoundTag());
+            rawBlockData = root.getByteArray("BlockData").orElseThrow(
+                    () -> new IllegalArgumentException("Sponge schematic missing BlockData"));
+        }
+
+        Int2ObjectOpenHashMap<BlockState> palette = new Int2ObjectOpenHashMap<>(paletteTag.size());
         for (String tag : paletteTag.keySet()) {
             int index = paletteTag.getInt(tag).orElse(0);
 
             SerializedBlockState serializedState = SerializedBlockState.getFromString(tag);
             if (serializedState == null) {
-                throw new IllegalArgumentException("Unable to parse palette tag");
+                throw new IllegalArgumentException("Unable to parse palette tag: " + tag);
             }
 
             BlockState state = serializedState.deserialize();
             if (state == null) {
-                throw new IllegalArgumentException("Unable to deserialize palette tag");
+                throw new IllegalArgumentException("Unable to deserialize palette tag: " + tag);
             }
 
             palette.put(index, state);
         }
 
-        // BlockData is stored as an NBT byte[], however, the actual data that is represented is a varint[]
-        byte[] rawBlockData = nbt.getByteArray("BlockData").orElseThrow();
-        int[] blockData = new int[this.x * this.y * this.z];
+        SparseSchematic.Builder builder = new SparseSchematic.Builder(width, height, length);
+        // Zero-allocation VarInt streaming directly into sparse 16x16x16 sections.
         int offset = 0;
-        for (int i = 0; i < blockData.length; i++) {
-            if (offset >= rawBlockData.length) {
-                throw new IllegalArgumentException("No remaining bytes in BlockData for complete schematic");
-            }
-
-            VarInt varInt = VarInt.read(rawBlockData, offset);
-            blockData[i] = varInt.getValue();
-            offset += varInt.getSize();
-        }
-
-        for (int y = 0; y < this.y; y++) {
-            for (int z = 0; z < this.z; z++) {
-                for (int x = 0; x < this.x; x++) {
-                    int index = (y * this.z + z) * this.x + x;
-                    BlockState state = palette.get(blockData[index]);
-                    if (state == null) {
-                        throw new IllegalArgumentException("Invalid Palette Index " + index);
+        for (int y = 0; y < height; y++) {
+            for (int z = 0; z < length; z++) {
+                for (int x = 0; x < width; x++) {
+                    if (offset >= rawBlockData.length) {
+                        throw new IllegalArgumentException("No remaining bytes in BlockData for complete schematic");
                     }
-
-                    this.states[x][z][y] = state;
+                    int value = 0;
+                    int shift = 0;
+                    while (true) {
+                        if (offset >= rawBlockData.length) {
+                            throw new IllegalArgumentException("Truncated VarInt in BlockData");
+                        }
+                        byte b = rawBlockData[offset++];
+                        value |= (b & 0x7F) << shift;
+                        if ((b & 0x80) == 0) {
+                            break;
+                        }
+                        shift += 7;
+                        if (shift > 35) {
+                            throw new IllegalArgumentException("VarInt too big in BlockData");
+                        }
+                    }
+                    BlockState state = palette.get(value);
+                    if (state == null) {
+                        throw new IllegalArgumentException("Invalid Palette Index " + value);
+                    }
+                    builder.set(x, y, z, state);
                 }
             }
         }
+        adopt(builder);
     }
 
     private static final class SerializedBlockState {
 
-        private static final Pattern REGEX = Pattern.compile("(?<location>(\\w+:)?\\w+)(\\[(?<properties>(\\w+=\\w+,?)+)])?");
+        private static final Pattern REGEX = Pattern.compile(
+                "(?<location>([a-z0-9_.-]+:)?[a-z0-9_./-]+)(\\[(?<properties>[^\\]]+)])?");
 
         private final Identifier identifier;
         private final Map<String, String> properties;
@@ -110,8 +135,8 @@ public final class SpongeSchematic extends StaticSchematic {
         private BlockState deserialize() {
             if (this.blockState == null) {
                 Block block = BuiltInRegistries.BLOCK.get(this.identifier)
-                    .map(Holder.Reference::value)
-                    .orElse(Blocks.AIR);
+                        .map(Holder.Reference::value)
+                        .orElse(Blocks.AIR);
                 this.blockState = block.defaultBlockState();
 
                 this.properties.keySet().stream().sorted(String::compareTo).forEachOrdered(key -> {
@@ -138,14 +163,15 @@ public final class SpongeSchematic extends StaticSchematic {
                 Map<String, String> propertiesMap = new HashMap<>();
                 if (properties != null) {
                     for (String property : properties.split(",")) {
-                        String[] split = property.split("=");
-                        propertiesMap.put(split[0], split[1]);
+                        int eq = property.indexOf('=');
+                        if (eq > 0 && eq < property.length() - 1) {
+                            propertiesMap.put(property.substring(0, eq).trim(), property.substring(eq + 1).trim());
+                        }
                     }
                 }
 
                 return new SerializedBlockState(identifier, propertiesMap);
             } catch (Exception e) {
-                e.printStackTrace();
                 return null;
             }
         }

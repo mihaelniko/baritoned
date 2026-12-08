@@ -95,6 +95,14 @@ public interface IBaritone {
     IElytraProcess getElytraProcess();
 
     /**
+     * @return The {@link ISupplyProcess} instance, or {@code null} if unavailable
+     * @see ISupplyProcess
+     */
+    default ISupplyProcess getSupplyProcess() {
+        return null;
+    }
+
+    /**
      * @return The {@link IWorldProvider} instance
      * @see IWorldProvider
      */

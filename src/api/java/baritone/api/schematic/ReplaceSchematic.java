@@ -18,36 +18,48 @@
 package baritone.api.schematic;
 
 import baritone.api.utils.BlockOptionalMetaLookup;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
 import net.minecraft.world.level.block.state.BlockState;
 
 public class ReplaceSchematic extends MaskSchematic {
 
+    private static final byte UNSET = 0;
+    private static final byte FALSE = 1;
+    private static final byte TRUE = 2;
+
     private final BlockOptionalMetaLookup filter;
-    private final Boolean[][][] cache;
+    private final Long2ByteOpenHashMap cache;
 
     public ReplaceSchematic(ISchematic schematic, BlockOptionalMetaLookup filter) {
         super(schematic);
         this.filter = filter;
-        this.cache = new Boolean[widthX()][heightY()][lengthZ()];
+        this.cache = new Long2ByteOpenHashMap();
+        this.cache.defaultReturnValue(UNSET);
+    }
+
+    private static long key(int x, int y, int z) {
+        return (((long) x & 0x1FFFFFL) << 42) | (((long) z & 0x1FFFFFL) << 21) | ((long) y & 0x1FFFFFL);
     }
 
     @Override
     public void reset() {
-        // it's final, can't use this.cache = new Boolean[widthX()][heightY()][lengthZ()]
-        for (int x = 0; x < cache.length; x++) {
-            for (int y = 0; y < cache[0].length; y++) {
-                for (int z = 0; z < cache[0][0].length; z++) {
-                    cache[x][y][z] = null;
-                }
-            }
+        super.reset();
+        synchronized (cache) {
+            cache.clear();
         }
     }
 
     @Override
     protected boolean partOfMask(int x, int y, int z, BlockState currentState) {
-        if (cache[x][y][z] == null) {
-            cache[x][y][z] = filter.has(currentState);
+        long k = key(x, y, z);
+        synchronized (cache) {
+            byte cached = cache.get(k);
+            if (cached != UNSET) {
+                return cached == TRUE;
+            }
+            boolean matched = filter.has(currentState);
+            cache.put(k, matched ? TRUE : FALSE);
+            return matched;
         }
-        return cache[x][y][z];
     }
 }

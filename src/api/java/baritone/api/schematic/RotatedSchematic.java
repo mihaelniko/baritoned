@@ -28,6 +28,9 @@ public class RotatedSchematic implements ISchematic {
     private final ISchematic schematic;
     private final Rotation rotation;
     private final Rotation inverseRotation;
+    private List<BlockState> cachedInputPlaceable;
+    private int cachedInputSize = -1;
+    private List<BlockState> cachedRotatedPlaceable;
 
     public RotatedSchematic(ISchematic schematic, Rotation rotation) {
         this.schematic = schematic;
@@ -53,12 +56,30 @@ public class RotatedSchematic implements ISchematic {
                 y,
                 rotateZ(x, z, widthX(), lengthZ(), inverseRotation),
                 rotate(current, inverseRotation),
-                rotate(approxPlaceable, inverseRotation)
+                rotateCached(approxPlaceable)
         ), rotation);
+    }
+
+    private List<BlockState> rotateCached(List<BlockState> states) {
+        if (states == null || rotation == Rotation.NONE || states.isEmpty()) {
+            return states;
+        }
+        int size = states.size();
+        if (states == cachedInputPlaceable && size == cachedInputSize && cachedRotatedPlaceable != null) {
+            return cachedRotatedPlaceable;
+        }
+        List<BlockState> rotated = rotate(states, inverseRotation);
+        cachedInputPlaceable = states;
+        cachedInputSize = size;
+        cachedRotatedPlaceable = rotated;
+        return rotated;
     }
 
     @Override
     public void reset() {
+        cachedInputPlaceable = null;
+        cachedInputSize = -1;
+        cachedRotatedPlaceable = null;
         schematic.reset();
     }
 

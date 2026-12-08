@@ -18,6 +18,9 @@
 package baritone.process;
 
 import baritone.Baritone;
+import baritone.api.event.events.BlockChangeEvent;
+import baritone.api.event.events.ChunkEvent;
+import baritone.api.event.listener.AbstractGameEventListener;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
@@ -33,6 +36,8 @@ import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
+import baritone.process.builder.BuildDependencyGraph;
+import baritone.process.builder.SchematicSectionTracker;
 import baritone.utils.BaritoneProcessHelper;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.PathingCommandContext;
@@ -48,6 +53,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
@@ -68,7 +74,7 @@ import java.util.stream.Stream;
 
 import static baritone.api.pathing.movement.ActionCosts.COST_INF;
 
-public final class BuilderProcess extends BaritoneProcessHelper implements IBuilderProcess {
+public final class BuilderProcess extends BaritoneProcessHelper implements IBuilderProcess, AbstractGameEventListener {
 
     private static final Set<Property<?>> ORIENTATION_PROPS =
             ImmutableSet.of(
@@ -90,9 +96,34 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
     private int numRepeats;
     private List<BlockState> approxPlaceable;
     public int stopAtHeight = 0;
+    private SchematicSectionTracker sectionTracker;
+    private Map<Item, Integer> lastMissingItems = Collections.emptyMap();
+    private boolean supplyAttemptedForMissing;
 
     public BuilderProcess(Baritone baritone) {
         super(baritone);
+        baritone.getGameEventHandler().registerEventListener(this);
+    }
+
+    @Override
+    public void onBlockChange(BlockChangeEvent event) {
+        SchematicSectionTracker tracker = this.sectionTracker;
+        if (tracker == null || !isActive()) {
+            return;
+        }
+        for (Pair<BlockPos, BlockState> pair : event.getBlocks()) {
+            BlockPos pos = pair.first();
+            tracker.markBlockDirty(pos.getX(), pos.getY(), pos.getZ());
+        }
+    }
+
+    @Override
+    public void onChunkEvent(ChunkEvent event) {
+        SchematicSectionTracker tracker = this.sectionTracker;
+        if (tracker == null || !isActive() || !event.isPostPopulate()) {
+            return;
+        }
+        tracker.markChunkDirty(event.getX(), event.getZ());
     }
 
     @Override
@@ -154,7 +185,10 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
 
         this.numRepeats = 0;
         this.observedCompleted = new LongOpenHashSet();
-        this.incorrectPositions = null;
+        this.incorrectPositions = new HashSet<>();
+        this.sectionTracker = new SchematicSectionTracker(this.origin, this.schematic.widthX(), this.schematic.heightY(), this.schematic.lengthZ());
+        this.lastMissingItems = Collections.emptyMap();
+        this.supplyAttemptedForMissing = false;
     }
 
     public void resume() {
@@ -509,6 +543,9 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             if (Baritone.settings().buildInLayers.value && layer * Baritone.settings().layerHeight.value < stopAtHeight) {
                 logDirect("Starting layer " + layer);
                 layer++;
+                if (sectionTracker != null) {
+                    sectionTracker.invalidateAll();
+                }
                 return onTick(calcFailed, isSafeToCancel, recursions + 1);
             }
             Vec3i repeat = Baritone.settings().buildRepeat.value;
@@ -528,12 +565,17 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             if (!Baritone.settings().buildRepeatSneaky.value) {
                 schematic.reset();
             }
+            this.sectionTracker = new SchematicSectionTracker(this.origin, this.schematic.widthX(), this.schematic.heightY(), this.schematic.lengthZ());
             logDirect("Repeating build in vector " + repeat + ", new origin is " + origin);
             return onTick(calcFailed, isSafeToCancel, recursions + 1);
         }
         if (Baritone.settings().distanceTrim.value) {
             trim();
         }
+
+        PathingCommandType localActionType = Baritone.settings().builderPauseInsteadOfCancel.value
+                ? PathingCommandType.REQUEST_PAUSE
+                : PathingCommandType.CANCEL_AND_SET_GOAL;
 
         Optional<Pair<BetterBlockPos, Rotation>> toBreak = toBreakNearPlayer(bcc);
         if (toBreak.isPresent() && isSafeToCancel && ctx.player().onGround()) {
@@ -552,7 +594,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             if (ctx.isLookingAt(pos) || ctx.playerRotations().isReallyCloseTo(rot)) {
                 baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, true);
             }
-            return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+            return new PathingCommand(null, localActionType);
         }
         List<BlockState> desirableOnHotbar = new ArrayList<>();
         Optional<Placement> toPlace = searchForPlacables(bcc, desirableOnHotbar);
@@ -564,7 +606,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             if ((ctx.isLookingAt(toPlace.get().placeAgainst) && ((BlockHitResult) ctx.objectMouseOver()).getDirection().equals(toPlace.get().side)) || ctx.playerRotations().isReallyCloseTo(rot)) {
                 baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
             }
-            return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+            return new PathingCommand(null, localActionType);
         }
 
         if (Baritone.settings().allowInventory.value) {
@@ -599,9 +641,22 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         if (goal == null) {
             goal = assemble(bcc, approxPlaceable, true); // we're far away, so assume that we have our whole inventory to recalculate placeable properly
             if (goal == null) {
+                if (Baritone.settings().autoSupply.value
+                        && !supplyAttemptedForMissing
+                        && !lastMissingItems.isEmpty()
+                        && baritone.getSupplyProcess() != null) {
+                    supplyAttemptedForMissing = true;
+                    if (baritone.getSupplyProcess().requestRestock(lastMissingItems)) {
+                        logDirect("Requesting automatic resupply for missing materials...");
+                        return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+                    }
+                }
                 if (Baritone.settings().skipFailedLayers.value && Baritone.settings().buildInLayers.value && layer * Baritone.settings().layerHeight.value < realSchematic.heightY()) {
                     logDirect("Skipping layer that I cannot construct! Layer #" + layer);
                     layer++;
+                    if (sectionTracker != null) {
+                        sectionTracker.invalidateAll();
+                    }
                     return onTick(calcFailed, isSafeToCancel, recursions + 1);
                 }
                 logDirect("Unable to do it. Pausing. resume to resume, cancel to cancel");
@@ -609,12 +664,30 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                 return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
         }
+        supplyAttemptedForMissing = false;
         return new PathingCommandContext(goal, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH, bcc);
     }
 
     private boolean recalc(BuilderCalculationContext bcc) {
         if (incorrectPositions == null) {
             incorrectPositions = new HashSet<>();
+        }
+        if (sectionTracker != null) {
+            recalcNearby(bcc);
+            int maxIncorrect = Math.max(100, Baritone.settings().incorrectSize.value);
+            return sectionTracker.refresh(
+                    bcc.bsi,
+                    schematic,
+                    approxPlaceable,
+                    ctx.playerFeet(),
+                    (cur, des) -> valid(cur, des, false),
+                    observedCompleted,
+                    16,
+                    maxIncorrect,
+                    incorrectPositions
+            );
+        }
+        if (incorrectPositions.isEmpty()) {
             fullRecalc(bcc);
             if (incorrectPositions.isEmpty()) {
                 return false;
@@ -651,9 +724,15 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                         if (valid(bcc.bsi.get0(x, y, z), desired, false)) {
                             incorrectPositions.remove(pos);
                             observedCompleted.add(BetterBlockPos.longHash(pos));
+                            if (sectionTracker != null) {
+                                sectionTracker.updateVoxel(x, y, z, true);
+                            }
                         } else {
                             incorrectPositions.add(pos);
                             observedCompleted.remove(BetterBlockPos.longHash(pos));
+                            if (sectionTracker != null) {
+                                sectionTracker.updateVoxel(x, y, z, false);
+                            }
                         }
                     }
                 }
@@ -741,19 +820,40 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         List<Goal> toBreak = new ArrayList<>();
         breakable.forEach(pos -> toBreak.add(breakGoal(pos, bcc)));
         List<Goal> toPlace = new ArrayList<>();
-        // List.contains for every position was quadratic, and placeable is in the thousands on a big build
-        Set<BetterBlockPos> placeableSet = new HashSet<>(placeable);
-        placeable.forEach(pos -> {
-            if (!placeableSet.contains(pos.below()) && !placeableSet.contains(pos.below(2))) {
+        if (Baritone.settings().builderUseDependencyDag.value) {
+            List<BetterBlockPos> readyPlacements = BuildDependencyGraph.filterAndOrderReady(
+                    placeable,
+                    pos -> bcc.getSchematic(pos.x, pos.y, pos.z, bcc.bsi.get0(pos)),
+                    pos -> !bcc.bsi.get0(pos).canBeReplaced(),
+                    ctx.playerFeet()
+            );
+            for (BetterBlockPos pos : readyPlacements) {
                 toPlace.add(placementGoal(pos, bcc));
             }
-        });
+        } else {
+            // List.contains for every position was quadratic, and placeable is in the thousands on a big build
+            Set<BetterBlockPos> placeableSet = new HashSet<>(placeable);
+            placeable.forEach(pos -> {
+                if (!placeableSet.contains(pos.below()) && !placeableSet.contains(pos.below(2))) {
+                    toPlace.add(placementGoal(pos, bcc));
+                }
+            });
+        }
         sourceLiquids.forEach(pos -> toPlace.add(new GoalBlock(pos.above())));
 
         if (!toPlace.isEmpty()) {
+            lastMissingItems = Collections.emptyMap();
             return new JankyGoalComposite(new GoalComposite(toPlace.toArray(new Goal[0])), new GoalComposite(toBreak.toArray(new Goal[0])));
         }
         if (toBreak.isEmpty()) {
+            Map<Item, Integer> missingItems = new HashMap<>();
+            for (Map.Entry<BlockState, Integer> e : missing.entrySet()) {
+                Item item = e.getKey().getBlock().asItem();
+                if (item != null && item != net.minecraft.world.item.Items.AIR) {
+                    missingItems.merge(item, e.getValue(), Integer::sum);
+                }
+            }
+            lastMissingItems = missingItems;
             if (logMissing && !missing.isEmpty()) {
                 logDirect("Missing materials for at least:");
                 logDirect(missing.entrySet().stream()
@@ -768,6 +868,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             }
             return null;
         }
+        lastMissingItems = Collections.emptyMap();
         return new GoalComposite(toBreak.toArray(new Goal[0]));
     }
 
@@ -1003,6 +1104,9 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
     @Override
     public void onLostControl() {
         incorrectPositions = null;
+        sectionTracker = null;
+        lastMissingItems = Collections.emptyMap();
+        supplyAttemptedForMissing = false;
         name = null;
         schematic = null;
         realSchematic = null;

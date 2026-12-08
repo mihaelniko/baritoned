@@ -20,7 +20,7 @@ package baritone.utils.schematic.litematica;
 import baritone.api.schematic.CompositeSchematic;
 import baritone.api.schematic.IStaticSchematic;
 import baritone.api.utils.Pair;
-import baritone.utils.schematic.StaticSchematic;
+import baritone.utils.schematic.SparseSchematic;
 import fi.dy.masa.litematica.Litematica;
 import fi.dy.masa.litematica.data.DataManager;
 import fi.dy.masa.litematica.schematic.placement.SchematicPlacement;
@@ -98,7 +98,7 @@ public final class LitematicaHelper {
         int minX = Integer.MAX_VALUE;
         int minY = Integer.MAX_VALUE;
         int minZ = Integer.MAX_VALUE;
-        HashMap<Vec3i, StaticSchematic> subRegions = new HashMap<>();
+        HashMap<Vec3i, SparseSchematic> subRegions = new HashMap<>();
 
         // doing this the normal way class loaded WorldSchematic too early
         Supplier<Level> supplier = SchematicWorldHandler::getSchematicWorld;
@@ -117,19 +117,21 @@ public final class LitematicaHelper {
             minY = Math.min(minY, pos.getY() + my);
             minZ = Math.min(minZ, pos.getZ() + mz);
             BlockPos origin = placement.getOrigin().offset(pos).offset(mx, my, mz);
-            BlockState[][][] states = new BlockState[Math.abs(size.getX())][Math.abs(size.getZ())][Math.abs(size.getY())];
-            for (int x = 0; x < states.length; x++) {
-                for (int z = 0; z < states[x].length; z++) {
-                    for (int y = 0; y < states[x][z].length; y++) {
-                        states[x][z][y] = schematicWorld.getBlockState(origin.offset(x, y, z));
+            int sx = Math.abs(size.getX());
+            int sy = Math.abs(size.getY());
+            int sz = Math.abs(size.getZ());
+            SparseSchematic.Builder builder = new SparseSchematic.Builder(sx, sy, sz);
+            for (int x = 0; x < sx; x++) {
+                for (int z = 0; z < sz; z++) {
+                    for (int y = 0; y < sy; y++) {
+                        builder.set(x, y, z, schematicWorld.getBlockState(origin.offset(x, y, z)));
                     }
                 }
             }
-            StaticSchematic schematic = new StaticSchematic(states);
-            subRegions.put(pos.offset(mx, my, mz), schematic);
+            subRegions.put(pos.offset(mx, my, mz), builder.build());
         }
         LitematicaPlacementSchematic composite = new LitematicaPlacementSchematic(placement.getName());
-        for (Map.Entry<Vec3i, StaticSchematic> entry : subRegions.entrySet()) {
+        for (Map.Entry<Vec3i, SparseSchematic> entry : subRegions.entrySet()) {
             Vec3i pos = entry.getKey().offset(-minX, -minY, -minZ);
             composite.put(entry.getValue(), pos.getX(), pos.getY(), pos.getZ());
         }

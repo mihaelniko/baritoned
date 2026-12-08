@@ -1822,6 +1822,45 @@ public final class Settings {
     public final Setting<Boolean> slewUrgentBypass = new Setting<>(true);
 
     /**
+     * Use the structural and attachment dependency DAG in BuilderProcess (placing supports before
+     * gravity blocks, torches, rails, ladders, doors, beds, and cantilevers).
+     */
+    public final Setting<Boolean> builderUseDependencyDag = new Setting<>(true);
+
+    /**
+     * Emit REQUEST_PAUSE instead of CANCEL_AND_SET_GOAL during in-reach block break/place ticks
+     * in BuilderProcess so active paths are not discarded after every single block action.
+     */
+    public final Setting<Boolean> builderPauseInsteadOfCancel = new Setting<>(true);
+
+    /**
+     * Allow SupplyProcess to automatically restock missing materials (for BuilderProcess) and
+     * offload full inventories (for MineProcess / FarmProcess) via shulker boxes and chests.
+     */
+    public final Setting<Boolean> autoSupply = new Setting<>(false);
+
+    /**
+     * Allow SupplyProcess to unpack and repack shulker boxes carried in inventory.
+     */
+    public final Setting<Boolean> supplyAllowShulkers = new Setting<>(true);
+
+    /**
+     * Allow SupplyProcess to use Ender Chests for restocking and offloading.
+     */
+    public final Setting<Boolean> supplyAllowEnderChest = new Setting<>(true);
+
+    /**
+     * Maximum search radius (in blocks) for SupplyProcess to locate chests and barrels.
+     */
+    public final Setting<Integer> supplySearchRadius = new Setting<>(64);
+
+    /**
+     * Trigger automatic inventory offload in MineProcess / FarmProcess when free inventory slots
+     * drop to or below this threshold (requires {@link #autoSupply}).
+     */
+    public final Setting<Integer> supplyOffloadFreeSlotThreshold = new Setting<>(2);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

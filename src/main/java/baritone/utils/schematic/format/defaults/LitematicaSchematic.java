@@ -19,7 +19,7 @@ package baritone.utils.schematic.format.defaults;
 
 import baritone.api.schematic.CompositeSchematic;
 import baritone.api.schematic.IStaticSchematic;
-import baritone.utils.schematic.StaticSchematic;
+import baritone.utils.schematic.SparseSchematic;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Vec3i;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -122,13 +122,16 @@ public final class LitematicaSchematic extends CompositeSchematic implements ISt
     /**
      * @author Emerson
      */
-    private static <T extends Comparable<T>> BlockState setPropertyValue(BlockState state, Property<T> property, String value) {
+        private static <T extends Comparable<T>> BlockState setPropertyValue(BlockState state, Property<T> property, String value) {
+        if (value == null) {
+            return state;
+        }
         Optional<T> parsed = property.getValue(value);
         if (parsed.isPresent()) {
             return state.setValue(property, parsed.get());
-        } else {
-            throw new IllegalArgumentException("Invalid value for property " + property);
         }
+        // Older Litematica versions (v4-v6) can carry legacy property values; keep default state safely.
+        return state;
     }
 
     /**
@@ -147,7 +150,10 @@ public final class LitematicaSchematic extends CompositeSchematic implements ISt
      */
     private static long getVolume(CompoundTag subReg) {
         CompoundTag size = subReg.getCompound("Size").orElse(new CompoundTag());
-        return Math.abs(size.getInt("x").orElse(0) * size.getInt("y").orElse(0) * size.getInt("z").orElse(0));
+        long sx = Math.abs((long) size.getInt("x").orElse(0));
+        long sy = Math.abs((long) size.getInt("y").orElse(0));
+        long sz = Math.abs((long) size.getInt("z").orElse(0));
+        return sx * sy * sz;
     }
 
     /**
@@ -194,17 +200,20 @@ public final class LitematicaSchematic extends CompositeSchematic implements ISt
         int sizeX = Math.abs(size.getInt("x").orElse(0));
         int sizeY = Math.abs(size.getInt("y").orElse(0));
         int sizeZ = Math.abs(size.getInt("z").orElse(0));
-        BlockState[][][] states = new BlockState[sizeX][sizeZ][sizeY];
-        int index = 0;
+        SparseSchematic.Builder builder = new SparseSchematic.Builder(sizeX, sizeY, sizeZ);
+        long index = 0;
         for (int y = 0; y < sizeY; y++) {
             for (int z = 0; z < sizeZ; z++) {
                 for (int x = 0; x < sizeX; x++) {
-                    states[x][z][y] = blockList[bitArray.getAt(index)];
+                    int paletteIdx = bitArray.getAt(index);
+                    if (paletteIdx >= 0 && paletteIdx < blockList.length) {
+                        builder.set(x, y, z, blockList[paletteIdx]);
+                    }
                     index++;
                 }
             }
         }
-        this.put(new StaticSchematic(states), offsetX, offsetY, offsetZ);
+        this.put(builder.build(), offsetX, offsetY, offsetZ);
     }
 
     @Override

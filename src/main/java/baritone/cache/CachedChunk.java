@@ -63,6 +63,8 @@ public final class CachedChunk {
             Blocks.FURNACE,
             Blocks.CHEST,
             Blocks.TRAPPED_CHEST,
+            Blocks.BARREL,
+            Blocks.SHULKER_BOX,
             Blocks.END_PORTAL,
             Blocks.END_PORTAL_FRAME,
             Blocks.SPAWNER,

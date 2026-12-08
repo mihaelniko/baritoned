@@ -27,6 +27,9 @@ public class MirroredSchematic implements ISchematic {
 
     private final ISchematic schematic;
     private final Mirror mirror;
+    private List<BlockState> cachedInputPlaceable;
+    private int cachedInputSize = -1;
+    private List<BlockState> cachedMirroredPlaceable;
 
     public MirroredSchematic(ISchematic schematic, Mirror mirror) {
         this.schematic = schematic;
@@ -50,12 +53,30 @@ public class MirroredSchematic implements ISchematic {
                 y,
                 mirrorZ(z, lengthZ(), mirror),
                 mirror(current, mirror),
-                mirror(approxPlaceable, mirror)
+                mirrorCached(approxPlaceable)
         ), mirror);
+    }
+
+    private List<BlockState> mirrorCached(List<BlockState> states) {
+        if (states == null || mirror == Mirror.NONE || states.isEmpty()) {
+            return states;
+        }
+        int size = states.size();
+        if (states == cachedInputPlaceable && size == cachedInputSize && cachedMirroredPlaceable != null) {
+            return cachedMirroredPlaceable;
+        }
+        List<BlockState> mirrored = mirror(states, mirror);
+        cachedInputPlaceable = states;
+        cachedInputSize = size;
+        cachedMirroredPlaceable = mirrored;
+        return mirrored;
     }
 
     @Override
     public void reset() {
+        cachedInputPlaceable = null;
+        cachedInputSize = -1;
+        cachedMirroredPlaceable = null;
         schematic.reset();
     }
 

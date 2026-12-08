@@ -60,13 +60,15 @@ public enum DefaultSchematicFormats implements ISchematicFormat {
         @Override
         public IStaticSchematic parse(InputStream input) throws IOException {
             CompoundTag nbt = NbtIo.readCompressed(input, NbtAccounter.unlimitedHeap());
-            int version = nbt.getInt("Version").orElse(-1);
+            CompoundTag root = nbt.getCompound("Schematic").orElse(nbt);
+            int version = root.getInt("Version").orElse(-1);
             switch (version) {
                 case 1:
                 case 2:
+                case 3:
                     return new SpongeSchematic(nbt);
                 default:
-                    throw new UnsupportedOperationException("Unsupported Version of a Sponge Schematic");
+                    throw new UnsupportedOperationException("Unsupported Version of a Sponge Schematic: " + version);
             }
         }
     },
@@ -80,15 +82,13 @@ public enum DefaultSchematicFormats implements ISchematicFormat {
             CompoundTag nbt = NbtIo.readCompressed(input, NbtAccounter.unlimitedHeap());
             int version = nbt.getInt("Version").orElse(-1);
             switch (version) {
-                case 4: //1.12
-                case 5: //1.13-1.17
-                    throw new UnsupportedOperationException("This litematic Version is too old.");
-                case 6: //1.18-1.20
-                    throw new UnsupportedOperationException("This litematic Version is too old.");
-                case 7: //1.21+
+                case 4: // 1.12
+                case 5: // 1.13-1.17
+                case 6: // 1.18-1.20
+                case 7: // 1.21+ / 26.x
                     return new LitematicaSchematic(nbt);
                 default:
-                    throw new UnsupportedOperationException("Unsuported Version of a Litematica Schematic");
+                    throw new UnsupportedOperationException("Unsupported Version of a Litematica Schematic: " + version);
             }
         }
     };
