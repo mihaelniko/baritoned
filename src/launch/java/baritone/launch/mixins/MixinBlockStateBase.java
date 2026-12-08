@@ -22,20 +22,20 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 
-// one int on every blockstate for PrecomputedData to scribble in. a field load beats a hash map lookup
+// one long on every blockstate for PrecomputedData to scribble in (high 32 = generation, low 32 = flags). a field load beats a hash map lookup
 @Mixin(BlockBehaviour.BlockStateBase.class)
 public class MixinBlockStateBase implements IBlockStateFlags {
 
     @Unique
-    private int baritone$pathingFlags;
+    private long baritone$pathingFlags;
 
     @Override
-    public int baritone$getPathingFlags() {
+    public long baritone$getPathingFlags() {
         return baritone$pathingFlags;
     }
 
     @Override
-    public void baritone$setPathingFlags(int flags) {
+    public void baritone$setPathingFlags(long flags) {
         baritone$pathingFlags = flags;
     }
 }

@@ -25,7 +25,9 @@ import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.*;
 import baritone.api.utils.Rotation;
 import baritone.api.utils.input.Input;
+import baritone.pathing.calc.SearchCachePool;
 import baritone.pathing.movement.MovementState.MovementTarget;
+import baritone.pathing.precompute.PrecomputedData;
 import baritone.pathing.precompute.Ternary;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.ToolSet;
@@ -638,7 +640,6 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static double getMiningDurationTicks0(CalculationContext context, int x, int y, int z, BlockState state, boolean includeFalling) {
-        Block block = state.getBlock();
         if (!canWalkThrough(context, x, y, z, state)) {
             if (!state.getFluidState().isEmpty()) {
                 return COST_INF;
@@ -647,11 +648,18 @@ public interface MovementHelper extends ActionCosts, Helper {
             if (mult >= COST_INF) {
                 return COST_INF;
             }
-            if (avoidBreaking(context, x, y, z, state)) {
+            if (!context.bsi.worldBorder.canPlaceAt(x, z) || context.precomputedData.neverBreak(context.bsi, state)) {
                 return COST_INF;
             }
             double strVsBlock = context.toolSet.getStrVsBlock(state);
             if (strVsBlock <= 0) {
+                return COST_INF;
+            }
+            if (avoidAdjacentBreaking(context.bsi, x, y + 1, z, true)
+                    || avoidAdjacentBreaking(context.bsi, x + 1, y, z, false)
+                    || avoidAdjacentBreaking(context.bsi, x - 1, y, z, false)
+                    || avoidAdjacentBreaking(context.bsi, x, y, z + 1, false)
+                    || avoidAdjacentBreaking(context.bsi, x, y, z - 1, false)) {
                 return COST_INF;
             }
             double result = 1 / strVsBlock;
@@ -666,6 +674,123 @@ public interface MovementHelper extends ActionCosts, Helper {
             return result;
         }
         return 0; // we won't actually mine it, so don't check fallings above
+    }
+
+    static double getMiningDurationTicksFast(
+            CalculationContext context,
+            SearchCachePool.SearchBuffers buf,
+            int x,
+            int y,
+            int z,
+            BlockState state,
+            int flags,
+            boolean includeFalling
+    ) {
+        if ((flags & PrecomputedData.CAN_WALK_THROUGH_MASK) != 0) {
+            return 0;
+        }
+        if ((flags & PrecomputedData.CAN_WALK_THROUGH_MAYBE_MASK) == 0 && (flags & PrecomputedData.IS_LIQUID_MASK) != 0) {
+            return COST_INF;
+        }
+        long[] keys = includeFalling ? buf.miningKeysFalling : buf.miningKeys;
+        double[] vals = includeFalling ? buf.miningValsFalling : buf.miningVals;
+        long key = ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y - context.minY) & 0xFFF);
+        int slot = (int) ((key * 0x9E3779B97F4A7C15L) >>> (64 - CalculationContext.MINING_CACHE_BITS));
+        if (keys[slot] == key) {
+            return vals[slot];
+        }
+        double result = getMiningDurationTicks0Fast(context, buf, x, y, z, state, flags, includeFalling);
+        keys[slot] = key;
+        vals[slot] = result;
+        return result;
+    }
+
+    static double getMiningDurationTicks0Fast(
+            CalculationContext context,
+            SearchCachePool.SearchBuffers buf,
+            int x,
+            int y,
+            int z,
+            BlockState state,
+            int flags,
+            boolean includeFalling
+    ) {
+        PrecomputedData pre = context.precomputedData;
+        if (pre.canWalkThrough(context.bsi, x, y, z, state, flags)) {
+            return 0;
+        }
+        if ((flags & PrecomputedData.IS_LIQUID_MASK) != 0) {
+            return COST_INF;
+        }
+        double mult = context.breakCostMultiplierAt(x, y, z, state);
+        if (mult >= COST_INF) {
+            return COST_INF;
+        }
+        if (!context.bsi.worldBorder.canPlaceAt(x, z) || (flags & PrecomputedData.NEVER_BREAK_MASK) != 0) {
+            return COST_INF;
+        }
+        double strVsBlock = context.toolSet.getStrVsBlock(state);
+        if (strVsBlock <= 0) {
+            return COST_INF;
+        }
+        BlockStateInterface bsi = context.bsi;
+        long[] bsiKeys = buf.bsiKeys;
+        BlockState[] bsiVals = buf.bsiVals;
+        if (avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y + 1, z, true)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x + 1, y, z, false)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x - 1, y, z, false)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y, z + 1, false)
+                || avoidAdjacentBreakingFast(bsi, pre, bsiKeys, bsiVals, x, y, z - 1, false)) {
+            return COST_INF;
+        }
+        double result = 1 / strVsBlock;
+        result += context.breakBlockAdditionalCost;
+        result *= mult;
+        if (includeFalling) {
+            BlockState above = bsi.getFast(x, y + 1, z, bsiKeys, bsiVals);
+            int fAbove = pre.flags(above);
+            if ((fAbove & PrecomputedData.IS_FALLING_MASK) != 0) {
+                result += getMiningDurationTicksFast(context, buf, x, y + 1, z, above, fAbove, true);
+            }
+        }
+        return result;
+    }
+
+    static boolean avoidAdjacentBreakingFast(
+            BlockStateInterface bsi,
+            PrecomputedData pre,
+            long[] bsiKeys,
+            BlockState[] bsiVals,
+            int x,
+            int y,
+            int z,
+            boolean directlyAbove
+    ) {
+        BlockState state = bsi.getFast(x, y, z, bsiKeys, bsiVals);
+        int flags = pre.flags(state);
+        if ((flags & (PrecomputedData.IS_FALLING_MASK | PrecomputedData.IS_LIQUID_MASK)) == 0) {
+            return false;
+        }
+        if (!directlyAbove
+                && (flags & PrecomputedData.IS_FALLING_MASK) != 0
+                && Baritone.settings().avoidUpdatingFallingBlocks.value
+                && FallingBlock.isFree(bsi.getFast(x, y - 1, z, bsiKeys, bsiVals))) {
+            return true;
+        }
+        if ((flags & PrecomputedData.IS_LIQUID_MASK) != 0) {
+            if (state.getBlock() instanceof LiquidBlock) {
+                if (directlyAbove || Baritone.settings().strictLiquidCheck.value) {
+                    return true;
+                }
+                int level = state.getValue(LiquidBlock.LEVEL);
+                if (level == 0) {
+                    return true;
+                }
+                return !(bsi.getFast(x, y - 1, z, bsiKeys, bsiVals).getBlock() instanceof LiquidBlock);
+            }
+            return true;
+        }
+        return false;
     }
 
     static boolean isBottomSlab(BlockState state) {

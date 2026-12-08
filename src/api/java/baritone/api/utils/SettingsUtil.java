@@ -72,6 +72,9 @@ public class SettingsUtil {
     }
 
     public static void readAndApply(Settings settings, String settingsName) {
+        if (Minecraft.getInstance() == null || Minecraft.getInstance().gameDirectory == null) {
+            return;
+        }
         try {
             forEachLine(settingsByName(settingsName), line -> {
                 Matcher matcher = SETTING_PATTERN.matcher(line);

@@ -370,6 +370,32 @@ public enum Moves {
 
     public abstract Movement apply0(CalculationContext context, BetterBlockPos src);
 
+    /**
+     * Direct O(1) movement instantiation from known (src, dest) without re-running movement cost discovery.
+     */
+    public Movement createMovement(CalculationContext context, BetterBlockPos src, BetterBlockPos dest) {
+        return switch (this) {
+            case DOWNWARD -> new MovementDownward(context.getBaritone(), src, dest);
+            case PILLAR -> new MovementPillar(context.getBaritone(), src, dest);
+            case TRAVERSE_NORTH, TRAVERSE_SOUTH, TRAVERSE_EAST, TRAVERSE_WEST ->
+                    new MovementTraverse(context.getBaritone(), src, dest);
+            case ASCEND_NORTH, ASCEND_SOUTH, ASCEND_EAST, ASCEND_WEST ->
+                    new MovementAscend(context.getBaritone(), src, dest);
+            case DESCEND_EAST, DESCEND_WEST, DESCEND_NORTH, DESCEND_SOUTH ->
+                    dest.y == src.y - 1
+                            ? new MovementDescend(context.getBaritone(), src, dest)
+                            : new MovementFall(context.getBaritone(), src, dest);
+            case DIAGONAL_NORTHEAST -> new MovementDiagonal(context.getBaritone(), src, Direction.NORTH, Direction.EAST, dest.y - src.y);
+            case DIAGONAL_NORTHWEST -> new MovementDiagonal(context.getBaritone(), src, Direction.NORTH, Direction.WEST, dest.y - src.y);
+            case DIAGONAL_SOUTHEAST -> new MovementDiagonal(context.getBaritone(), src, Direction.SOUTH, Direction.EAST, dest.y - src.y);
+            case DIAGONAL_SOUTHWEST -> new MovementDiagonal(context.getBaritone(), src, Direction.SOUTH, Direction.WEST, dest.y - src.y);
+            case PARKOUR_NORTH -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.NORTH, dest.y > src.y);
+            case PARKOUR_SOUTH -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.SOUTH, dest.y > src.y);
+            case PARKOUR_EAST -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.EAST, dest.y > src.y);
+            case PARKOUR_WEST -> MovementParkour.create(context.getBaritone(), src, Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z), Direction.WEST, dest.y > src.y);
+        };
+    }
+
     public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
         if (dynamicXZ || dynamicY) {
             throw new UnsupportedOperationException("Movements with dynamic offset must override `apply`");

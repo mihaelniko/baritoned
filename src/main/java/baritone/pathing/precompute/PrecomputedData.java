@@ -21,9 +21,15 @@ import baritone.Baritone;
 import baritone.pathing.movement.MovementHelper;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.accessor.IBlockStateFlags;
+import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.FrostedIceBlock;
 import net.minecraft.world.level.block.InfestedBlock;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -36,31 +42,52 @@ public class PrecomputedData {
     private final int[] data = new int[Block.BLOCK_STATE_REGISTRY.size()];
 
     /**
-     * bit layout (low to high)
+     * bit layout (low to high, 21 bits used, bits 21..31 reserved):
      * <p>
      * 0 completed, 1 fullyPassable maybe, 2 fullyPassable, 3 canWalkThrough maybe, 4 canWalkThrough,
-     * 5 canWalkOn maybe, 6 canWalkOn, 7 canPlaceAgainst, 8 never break this (the position independent half of avoidBreaking)
+     * 5 canWalkOn maybe, 6 canWalkOn, 7 canPlaceAgainst, 8 never break this (position-independent half of avoidBreaking),
+     * 9 isWater, 10 isLava, 11 isLiquid, 12 avoidWalkingInto, 13 isClimbable, 14 isFalling,
+     * 15 isBottomSlab, 16 isWaterloggedSolidTop, 17 isReplaceable, 18 isReplaceableMaybe (SnowLayerBlock),
+     * 19 isFrostWalkerTarget, 20 isDoor
      */
+    public static final int COMPLETED_MASK = 1;
+    public static final int FULLY_PASSABLE_MAYBE_MASK = 1 << 1;
+    public static final int FULLY_PASSABLE_MASK = 1 << 2;
+    public static final int CAN_WALK_THROUGH_MAYBE_MASK = 1 << 3;
+    public static final int CAN_WALK_THROUGH_MASK = 1 << 4;
+    public static final int CAN_WALK_ON_MAYBE_MASK = 1 << 5;
+    public static final int CAN_WALK_ON_MASK = 1 << 6;
+    public static final int CAN_PLACE_AGAINST_MASK = 1 << 7;
+    public static final int NEVER_BREAK_MASK = 1 << 8;
+    public static final int IS_WATER_MASK = 1 << 9;
+    public static final int IS_LAVA_MASK = 1 << 10;
+    public static final int IS_LIQUID_MASK = 1 << 11;
+    public static final int AVOID_WALKING_INTO_MASK = 1 << 12;
+    public static final int IS_CLIMBABLE_MASK = 1 << 13;
+    public static final int IS_FALLING_MASK = 1 << 14;
+    public static final int IS_BOTTOM_SLAB_MASK = 1 << 15;
+    public static final int IS_WATERLOGGED_SOLID_TOP_MASK = 1 << 16;
+    public static final int IS_REPLACEABLE_MASK = 1 << 17;
+    public static final int IS_REPLACEABLE_MAYBE_MASK = 1 << 18;
+    public static final int IS_FROST_WALKER_TARGET_MASK = 1 << 19;
+    public static final int IS_DOOR_MASK = 1 << 20;
 
-    private static final int COMPLETED_MASK = 1;
-    private static final int FULLY_PASSABLE_MAYBE_MASK = 1 << 1;
-    private static final int FULLY_PASSABLE_MASK = 1 << 2;
-    private static final int CAN_WALK_THROUGH_MAYBE_MASK = 1 << 3;
-    private static final int CAN_WALK_THROUGH_MASK = 1 << 4;
-    private static final int CAN_WALK_ON_MAYBE_MASK = 1 << 5;
-    private static final int CAN_WALK_ON_MASK = 1 << 6;
-    private static final int CAN_PLACE_AGAINST_MASK = 1 << 7;
-    private static final int NEVER_BREAK_MASK = 1 << 8;
-
-    // low FLAG_BITS of the word on a BlockState are the flags, the rest says which table wrote them
-    private static final int FLAG_BITS = 10;
-    private static final int FLAG_MASK = (1 << FLAG_BITS) - 1;
     private static final AtomicInteger GENERATION = new AtomicInteger();
     // is the mixin there? ask once. a failing instanceof on an interface that nobody implements
     // makes the jvm scan the whole supertype list every time and we do this a lot
     private static final boolean STAMPED_STATES = Blocks.AIR.defaultBlockState() instanceof IBlockStateFlags;
-    // starts at 1 so a blank state (0) never looks like ours
-    private final int generation = GENERATION.incrementAndGet();
+    // high 32 bits of the long word on a BlockState are the generation (never 0 so a blank 0L state never matches),
+    // low 32 bits are the precomputed flags
+    private final int generation = nextNonZeroGeneration();
+    private final long generationShift = ((long) generation) << 32;
+
+    private static int nextNonZeroGeneration() {
+        int g;
+        do {
+            g = GENERATION.incrementAndGet();
+        } while (g == 0);
+        return g;
+    }
 
     // if any of these change the table is garbage, so remember what it was built with
     private final boolean allowWalkOnMagmaBlocks;
@@ -135,6 +162,50 @@ public class PrecomputedData {
             blockData |= NEVER_BREAK_MASK;
         }
 
+        if (!state.getFluidState().isEmpty()) {
+            blockData |= IS_LIQUID_MASK;
+            if (MovementHelper.isWater(state)) {
+                blockData |= IS_WATER_MASK;
+            } else if (MovementHelper.isLava(state)) {
+                blockData |= IS_LAVA_MASK;
+            }
+            if (MovementHelper.isWaterloggedSolidTop(state)) {
+                blockData |= IS_WATERLOGGED_SOLID_TOP_MASK;
+            }
+            if (state == FrostedIceBlock.meltsInto() && state.getValue(LiquidBlock.LEVEL) == 0) {
+                blockData |= IS_FROST_WALKER_TARGET_MASK;
+            }
+        }
+
+        if (MovementHelper.avoidWalkingInto(state)) {
+            blockData |= AVOID_WALKING_INTO_MASK;
+        }
+
+        if (MovementHelper.isClimbable(block)) {
+            blockData |= IS_CLIMBABLE_MASK;
+        }
+
+        if (block instanceof FallingBlock) {
+            blockData |= IS_FALLING_MASK;
+        }
+
+        if (MovementHelper.isBottomSlab(state)) {
+            blockData |= IS_BOTTOM_SLAB_MASK;
+        }
+
+        if (block instanceof SnowLayerBlock) {
+            blockData |= IS_REPLACEABLE_MAYBE_MASK;
+        } else if (block instanceof AirBlock
+                || block == Blocks.LARGE_FERN
+                || block == Blocks.TALL_GRASS
+                || state.canBeReplaced()) {
+            blockData |= IS_REPLACEABLE_MASK;
+        }
+
+        if (block instanceof DoorBlock) {
+            blockData |= IS_DOOR_MASK;
+        }
+
         blockData |= COMPLETED_MASK;
 
         data[id] = blockData; // in theory, this is thread "safe" because every thread should compute the exact same int to write?
@@ -144,15 +215,15 @@ public class PrecomputedData {
     // the flags live on the blockstate itself (mixin), stamped with our generation so an old table's answer gets ignored
     // the registry array is what fills that in, and is the whole story when there's no mixin (i.e. running the
     // pathfinder outside the game, which is a thing you can do now)
-    private int flags(BlockState state) {
+    public int flags(BlockState state) {
         if (STAMPED_STATES) {
             IBlockStateFlags stamped = (IBlockStateFlags) state;
-            int word = stamped.baritone$getPathingFlags();
-            if ((word >>> FLAG_BITS) == generation) {
-                return word & FLAG_MASK;
+            long word = stamped.baritone$getPathingFlags();
+            if ((int) (word >>> 32) == generation) {
+                return (int) word;
             }
             int blockData = flagsFromRegistry(state);
-            stamped.baritone$setPathingFlags((generation << FLAG_BITS) | blockData);
+            stamped.baritone$setPathingFlags(generationShift | (blockData & 0xFFFFFFFFL));
             return blockData;
         }
         return flagsFromRegistry(state);
@@ -168,7 +239,10 @@ public class PrecomputedData {
     }
 
     public boolean canWalkOn(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
-        int blockData = flags(state);
+        return canWalkOn(bsi, x, y, z, state, flags(state));
+    }
+
+    public boolean canWalkOn(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData) {
         if ((blockData & CAN_WALK_ON_MAYBE_MASK) != 0) {
             return MovementHelper.canWalkOnPosition(bsi, x, y, z, state);
         } else {
@@ -177,7 +251,10 @@ public class PrecomputedData {
     }
 
     public boolean canWalkThrough(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
-        int blockData = flags(state);
+        return canWalkThrough(bsi, x, y, z, state, flags(state));
+    }
+
+    public boolean canWalkThrough(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData) {
         if ((blockData & CAN_WALK_THROUGH_MAYBE_MASK) != 0) {
             return MovementHelper.canWalkThroughPosition(bsi, x, y, z, state);
         } else {
@@ -186,12 +263,29 @@ public class PrecomputedData {
     }
 
     public boolean fullyPassable(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
-        int blockData = flags(state);
+        return fullyPassable(bsi, x, y, z, state, flags(state));
+    }
+
+    public boolean fullyPassable(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData) {
         if ((blockData & FULLY_PASSABLE_MAYBE_MASK) != 0) {
             return MovementHelper.fullyPassablePosition(bsi, x, y, z, state);
         } else {
             return (blockData & FULLY_PASSABLE_MASK) != 0;
         }
+    }
+
+    public boolean isReplaceable(BlockStateInterface bsi, int x, int y, int z, BlockState state) {
+        return isReplaceable(bsi, x, y, z, state, flags(state));
+    }
+
+    public boolean isReplaceable(BlockStateInterface bsi, int x, int y, int z, BlockState state, int blockData) {
+        if ((blockData & IS_REPLACEABLE_MAYBE_MASK) != 0) {
+            if (!bsi.worldContainsLoadedChunk(x, z)) {
+                return true;
+            }
+            return state.getValue(SnowLayerBlock.LAYERS) == 1;
+        }
+        return (blockData & IS_REPLACEABLE_MASK) != 0;
     }
 
     // the block half of MovementHelper.canPlaceAgainst, the world border half is your problem

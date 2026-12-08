@@ -50,8 +50,22 @@ import java.util.Set;
 
 public class MovementFall extends Movement {
 
-    private static final ItemStack STACK_BUCKET_WATER = new ItemStack(Items.WATER_BUCKET);
-    private static final ItemStack STACK_BUCKET_EMPTY = new ItemStack(Items.BUCKET);
+    private static ItemStack stackBucketWater;
+    private static ItemStack stackBucketEmpty;
+
+    private static ItemStack getStackBucketWater() {
+        if (stackBucketWater == null) {
+            stackBucketWater = new ItemStack(Items.WATER_BUCKET);
+        }
+        return stackBucketWater;
+    }
+
+    private static ItemStack getStackBucketEmpty() {
+        if (stackBucketEmpty == null) {
+            stackBucketEmpty = new ItemStack(Items.BUCKET);
+        }
+        return stackBucketEmpty;
+    }
 
     public MovementFall(IBaritone baritone, BetterBlockPos src, BetterBlockPos dest) {
         super(baritone, src, dest, MovementFall.buildPositionsToBreak(src, dest));
@@ -102,12 +116,12 @@ public class MovementFall extends Movement {
 
         boolean isWater = destState.getFluidState().getType() instanceof WaterFluid;
         if (!isWater && willPlaceBucket() && !playerFeet.equals(dest)) {
-            if (!Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(STACK_BUCKET_WATER)) || ctx.world().dimension() == Level.NETHER) {
+            if (!Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketWater())) || ctx.world().dimension() == Level.NETHER) {
                 return state.setStatus(MovementStatus.UNREACHABLE);
             }
 
             if (ctx.player().position().y - dest.getY() < ctx.playerController().getBlockReachDistance() && !ctx.player().onGround()) {
-                ctx.player().getInventory().setSelectedSlot(ctx.player().getInventory().findSlotMatchingItem(STACK_BUCKET_WATER));
+                ctx.player().getInventory().setSelectedSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketWater()));
 
                 targetRotation = new Rotation(toDest.getYaw(), 90.0F);
 
@@ -128,8 +142,8 @@ public class MovementFall extends Movement {
         }
         if (playerFeet.equals(dest) && (ctx.player().position().y - playerFeet.getY() < 0.094 || isWater)) { // 0.094 because lilypads
             if (isWater) { // only match water, not flowing water (which we cannot pick up with a bucket)
-                if (Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(STACK_BUCKET_EMPTY))) {
-                    ctx.player().getInventory().setSelectedSlot(ctx.player().getInventory().findSlotMatchingItem(STACK_BUCKET_EMPTY));
+                if (Inventory.isHotbarSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketEmpty()))) {
+                    ctx.player().getInventory().setSelectedSlot(ctx.player().getInventory().findSlotMatchingItem(getStackBucketEmpty()));
                     if (ctx.player().getDeltaMovement().y >= 0) {
                         return state.setInput(Input.CLICK_RIGHT, true);
                     } else {

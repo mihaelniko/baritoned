@@ -21,7 +21,7 @@ package baritone.utils.accessor;
 // ask the registry's hash map who it is a few times per block read
 public interface IBlockStateFlags {
 
-    int baritone$getPathingFlags();
+    long baritone$getPathingFlags();
 
-    void baritone$setPathingFlags(int flags);
+    void baritone$setPathingFlags(long flags);
 }

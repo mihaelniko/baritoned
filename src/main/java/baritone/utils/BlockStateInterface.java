@@ -109,6 +109,15 @@ public class BlockStateInterface {
         cacheOwner = Thread.currentThread();
     }
 
+    public synchronized void claimCache(long[] keys, BlockState[] vals) {
+        if (cacheOwner != null) {
+            return;
+        }
+        cacheKeys = keys;
+        cacheVals = vals;
+        cacheOwner = Thread.currentThread();
+    }
+
     public synchronized void releaseCache() {
         if (cacheOwner != Thread.currentThread()) {
             return;
@@ -171,6 +180,22 @@ public class BlockStateInterface {
         BlockState state = getUncached(x, y, z);
         keys[slot] = key;
         cacheVals[slot] = state;
+        return state;
+    }
+
+    public BlockState getFast(int x, int y, int z, long[] keys, BlockState[] vals) {
+        y -= minY;
+        if (y < 0 || y >= height) {
+            return AIR;
+        }
+        long key = ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | y;
+        int slot = (int) ((key * 0x9E3779B97F4A7C15L) >>> (64 - CACHE_BITS));
+        if (keys[slot] == key) {
+            return vals[slot];
+        }
+        BlockState state = getUncached(x, y, z);
+        keys[slot] = key;
+        vals[slot] = state;
         return state;
     }
 

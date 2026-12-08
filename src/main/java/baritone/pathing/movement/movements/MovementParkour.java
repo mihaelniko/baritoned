@@ -53,6 +53,10 @@ public class MovementParkour extends Movement {
         this.ascend = ascend;
     }
 
+    public static MovementParkour create(IBaritone baritone, BetterBlockPos src, int dist, Direction dir, boolean ascend) {
+        return new MovementParkour(baritone, src, dist, dir, ascend);
+    }
+
     public static MovementParkour cost(CalculationContext context, BetterBlockPos src, Direction direction) {
         MutableMoveResult res = new MutableMoveResult();
         cost(context, src.x, src.y, src.z, direction, res);

@@ -46,8 +46,11 @@ public final class BaritoneProvider implements IBaritoneProvider {
         this.allView = Collections.unmodifiableList(this.all);
 
         // Setup chat control, just for the primary instance
-        final Baritone primary = (Baritone) this.createBaritone(Minecraft.getInstance());
-        primary.registerBehavior(ExampleBaritoneControl::new);
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null) {
+            final Baritone primary = (Baritone) this.createBaritone(mc);
+            primary.registerBehavior(ExampleBaritoneControl::new);
+        }
     }
 
     @Override

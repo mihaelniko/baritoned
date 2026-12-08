@@ -25,12 +25,12 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.Helper;
 import baritone.api.utils.PathCalculationResult;
 import baritone.pathing.movement.CalculationContext;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 
 /**
- * Any pathfinding algorithm that keeps track of nodes recursively by their cost (e.g. A*, dijkstra)
+ * Any pathfinding algorithm that keeps track of nodes recursively by their cost (e.g. A*, ARA*, dijkstra)
  *
  * @author leijurv
  */
@@ -45,28 +45,17 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
 
     private final CalculationContext context;
 
-    /**
-     * nodes live in 16x8x16 cells and only the cells go in the map
-     * one big position to node map meant every single lookup was a cache miss into like 8 megs of keys
-     * the next node is basically always right next to the last one so it's in the cell we just had. computers love that
-     *
-     * @see <a href="https://github.com/cabaletta/baritone/issues/107">Issue #107</a>
-     */
-    private final Long2ObjectOpenHashMap<PathNode[]> cells;
-    private PathNode[] prevCell;
-    private long prevCellKey = Long.MIN_VALUE; // nobody is pathing 2^27 chunks from spawn. nobody
-    private volatile int numNodesCreated;
+    protected final NodeArena arena;
 
-    private static final int CELL_BITS_X = 4;
-    private static final int CELL_BITS_Y = 3;
-    private static final int CELL_BITS_Z = 4;
-    private static final int CELL_SIZE = 1 << (CELL_BITS_X + CELL_BITS_Y + CELL_BITS_Z);
+    protected volatile int startNodeId = -1;
 
-    protected volatile PathNode startNode;
+    protected volatile int mostRecentNodeId = -1;
 
-    protected volatile PathNode mostRecentConsidered;
+    protected volatile int numNodesCreated = 0;
 
-    protected final PathNode[] bestSoFar = new PathNode[COEFFICIENTS.length];
+    protected final AtomicIntegerArray bestSoFarIds = new AtomicIntegerArray(COEFFICIENTS.length);
+
+    protected SearchCachePool.SearchBuffers searchBuffers;
 
     private volatile boolean isFinished;
 
@@ -104,13 +93,24 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     protected static final double MIN_IMPROVEMENT = 0.01;
 
     AbstractNodeCostSearch(BetterBlockPos realStart, int startX, int startY, int startZ, Goal goal, CalculationContext context) {
+        this(realStart, startX, startY, startZ, goal, context, false);
+    }
+
+    AbstractNodeCostSearch(BetterBlockPos realStart, int startX, int startY, int startZ, Goal goal, CalculationContext context, boolean isFavoring) {
         this.realStart = realStart;
         this.startX = startX;
         this.startY = startY;
         this.startZ = startZ;
         this.goal = goal;
         this.context = context;
-        this.cells = new Long2ObjectOpenHashMap<>(Baritone.settings().pathingMapDefaultSize.value, Baritone.settings().pathingMapLoadFactor.value);
+        this.arena = new NodeArena(
+                Baritone.settings().pathingMapDefaultSize.value,
+                Baritone.settings().pathingMapLoadFactor.value,
+                isFavoring
+        );
+        for (int i = 0; i < COEFFICIENTS.length; i++) {
+            this.bestSoFarIds.set(i, -1);
+        }
     }
 
     public void cancel() {
@@ -123,7 +123,9 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
             throw new IllegalStateException("Path finder cannot be reused!");
         }
         cancelRequested = false;
-        context.claimSearchCaches();
+        SearchCachePool.SearchBuffers buffers = SearchCachePool.acquire();
+        this.searchBuffers = buffers;
+        context.claimSearchCaches(buffers);
         try {
             IPath path = calculate0(primaryTimeout, failureTimeout).map(IPath::postProcess).orElse(null);
             if (cancelRequested) {
@@ -158,76 +160,41 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
             // this is run regardless of what exception may or may not be raised by calculate0
             isFinished = true;
             context.releaseSearchCaches();
+            this.searchBuffers = null;
+            SearchCachePool.release(buffers);
         }
     }
 
     protected abstract Optional<IPath> calculate0(long primaryTimeout, long failureTimeout);
 
     /**
-     * Determines the distance squared from the specified node to the start
-     * node. Intended for use in distance comparison, rather than anything that
-     * considers the real distance value, hence the "sq".
-     *
-     * @param n A node
-     * @return The distance, squared
+     * Determines the distance squared from the specified node coordinates to the start node.
      */
-    protected double getDistFromStartSq(PathNode n) {
-        int xDiff = n.x - startX;
-        int yDiff = n.y - startY;
-        int zDiff = n.z - startZ;
-        return xDiff * xDiff + yDiff * yDiff + zDiff * zDiff;
+    protected double getDistFromStartSq(int x, int y, int z) {
+        int xDiff = x - startX;
+        int yDiff = y - startY;
+        int zDiff = z - startZ;
+        return (double) xDiff * xDiff + (double) yDiff * yDiff + (double) zDiff * zDiff;
     }
 
-    /**
-     * Attempts to search the block position hashCode long to {@link PathNode} map
-     * for the node mapped to the specified pos. If no node is found,
-     * a new node is created.
-     *
-     * @param x        The x position of the node
-     * @param y        The y position of the node
-     * @param z        The z position of the node
-     * @param hashCode The hash code of the node, provided by {@link BetterBlockPos#longHash(int, int, int)}
-     * @return The associated node
-     * @see <a href="https://github.com/cabaletta/baritone/issues/107">Issue #107</a>
-     */
-
-    protected PathNode getNodeAtPosition(int x, int y, int z) {
-        long cellKey = ((long) ((x >> CELL_BITS_X) & 0xFFFFFFF) << 36)
-                | ((long) ((z >> CELL_BITS_Z) & 0xFFFFFFF) << 8)
-                | ((y >> CELL_BITS_Y) & 0xFF);
-        PathNode[] cell;
-        if (cellKey == prevCellKey) {
-            cell = prevCell;
-        } else {
-            cell = cells.get(cellKey);
-            if (cell == null) {
-                cell = new PathNode[CELL_SIZE];
-                cells.put(cellKey, cell);
-            }
-            prevCell = cell;
-            prevCellKey = cellKey;
+    private double getDistFromStartSqSafe(int nodeId) {
+        NodeArena.Slab slab = arena.slabForRead(nodeId);
+        if (slab == null) {
+            return 0.0;
         }
-        int index = ((y & ((1 << CELL_BITS_Y) - 1)) << (CELL_BITS_X + CELL_BITS_Z))
-                | ((z & ((1 << CELL_BITS_Z) - 1)) << CELL_BITS_X)
-                | (x & ((1 << CELL_BITS_X) - 1));
-        PathNode node = cell[index];
-        if (node == null) {
-            node = new PathNode(x, y, z, goal);
-            cell[index] = node;
-            numNodesCreated++;
-        }
-        return node;
+        int off = nodeId & NodeArena.SLAB_MASK;
+        return getDistFromStartSq(slab.x[off], slab.y[off], slab.z[off]);
     }
 
     @Override
     public Optional<IPath> pathToMostRecentNodeConsidered() {
-        PathNode start = startNode;
-        PathNode recent = mostRecentConsidered;
-        if (start == null || recent == null) {
+        int start = startNodeId;
+        int recent = mostRecentNodeId;
+        if (start < 0 || recent < 0) {
             return Optional.empty();
         }
-        int maxSteps = Math.max(1024, numNodesCreated + 16);
-        return Path.createSafe(realStart, start, recent, 0, goal, context, maxSteps);
+        int maxSteps = Math.max(1024, numNodesCreated + 64);
+        return Path.createSafe(realStart, arena, start, recent, 0, goal, context, maxSteps);
     }
 
     @Override
@@ -235,18 +202,99 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
         return bestSoFar(false, 0);
     }
 
+    /**
+     * Zero-allocation live query checking whether the current best path so far contains {@code (x, y, z)}.
+     */
+    public boolean bestPathContains(int x, int y, int z) {
+        return bestPathContains(x, y, z, false, 0);
+    }
+
+    public boolean bestPathContains(BetterBlockPos pos) {
+        return bestPathContains(pos.x, pos.y, pos.z, false, 0);
+    }
+
+    /**
+     * Zero-allocation live query checking whether the current best path so far has at least {@code minLength}
+     * positions and contains {@code pos} (optionally skipping index 0, matching {@code subList(1, size)}).
+     */
+    public boolean bestPathContains(BetterBlockPos pos, boolean skipFirst, int minLength) {
+        return bestPathContains(pos.x, pos.y, pos.z, skipFirst, minLength);
+    }
+
+    public boolean bestPathContains(int x, int y, int z, boolean skipFirst, int minLength) {
+        int start = startNodeId;
+        if (start < 0) {
+            return false;
+        }
+        int bestId = -1;
+        for (int i = 0; i < COEFFICIENTS.length; i++) {
+            int candidate = bestSoFarIds.get(i);
+            if (candidate < 0) {
+                continue;
+            }
+            if (getDistFromStartSqSafe(candidate) > MIN_DIST_PATH * MIN_DIST_PATH) {
+                bestId = candidate;
+                break;
+            }
+        }
+        if (bestId < 0) {
+            return false;
+        }
+
+        int maxSteps = Math.max(1024, numNodesCreated + 64);
+        int current = bestId;
+        int hare = bestId;
+        int steps = 0;
+        boolean matched = false;
+        while (current != -1) {
+            if (steps++ > maxSteps) {
+                return false;
+            }
+            NodeArena.Slab curSlab = arena.slabForRead(current);
+            if (curSlab == null) {
+                return false;
+            }
+            int off = current & NodeArena.SLAB_MASK;
+            int prev = curSlab.prevId[off];
+            if (!matched && (!skipFirst || prev != -1)) {
+                if (curSlab.x[off] == x && curSlab.y[off] == y && curSlab.z[off] == z) {
+                    matched = true;
+                }
+            }
+            current = prev;
+            if (hare != -1) {
+                NodeArena.Slab hareSlab = arena.slabForRead(hare);
+                if (hareSlab == null) {
+                    return false;
+                }
+                hare = hareSlab.prevId[hare & NodeArena.SLAB_MASK];
+                if (hare != -1) {
+                    hareSlab = arena.slabForRead(hare);
+                    if (hareSlab == null) {
+                        return false;
+                    }
+                    hare = hareSlab.prevId[hare & NodeArena.SLAB_MASK];
+                }
+                if (hare != -1 && hare == current) {
+                    return false;
+                }
+            }
+        }
+        return matched && steps >= minLength;
+    }
+
     protected Optional<IPath> bestSoFar(boolean logInfo, int numNodes) {
-        PathNode start = startNode;
-        if (start == null) {
+        int start = startNodeId;
+        if (start < 0) {
             return Optional.empty();
         }
         double bestDist = 0;
         for (int i = 0; i < COEFFICIENTS.length; i++) {
-            PathNode best = bestSoFar[i];
-            if (best == null) {
+            int bestId = bestSoFarIds.get(i);
+            if (bestId < 0) {
                 continue;
             }
-            double dist = getDistFromStartSq(best);
+            double dist = getDistFromStartSqSafe(bestId);
             if (dist > bestDist) {
                 bestDist = dist;
             }
@@ -259,10 +307,10 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
                     }
                     System.out.println("Path goes for " + Math.sqrt(dist) + " blocks");
                     logDebug("A* cost coefficient " + COEFFICIENTS[i]);
-                    return Optional.of(new Path(realStart, start, best, numNodes, goal, context));
+                    return Optional.of(Path.fromArena(realStart, arena, start, bestId, numNodes, goal, context));
                 }
-                int maxSteps = Math.max(1024, numNodesCreated + 16);
-                return Path.createSafe(realStart, start, best, numNodes, goal, context, maxSteps);
+                int maxSteps = Math.max(1024, numNodesCreated + 64);
+                return Path.createSafe(realStart, arena, start, bestId, numNodes, goal, context, maxSteps);
             }
         }
         // instead of returning bestSoFar[0], be less misleading
@@ -290,6 +338,6 @@ public abstract class AbstractNodeCostSearch implements IPathFinder, Helper {
     }
 
     protected int mapSize() {
-        return numNodesCreated;
+        return arena.size();
     }
 }

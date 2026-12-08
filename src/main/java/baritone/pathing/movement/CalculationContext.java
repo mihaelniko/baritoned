@@ -21,6 +21,7 @@ import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.ActionCosts;
 import baritone.cache.WorldData;
+import baritone.pathing.calc.SearchCachePool;
 import baritone.pathing.precompute.PrecomputedData;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.ToolSet;
@@ -51,7 +52,14 @@ import static baritone.api.pathing.movement.ActionCosts.COST_INF;
  */
 public class CalculationContext {
 
-    private static final ItemStack STACK_BUCKET_WATER = new ItemStack(Items.WATER_BUCKET);
+    private static ItemStack stackBucketWater;
+
+    private static ItemStack getStackBucketWater() {
+        if (stackBucketWater == null) {
+            stackBucketWater = new ItemStack(Items.WATER_BUCKET);
+        }
+        return stackBucketWater;
+    }
 
     public final boolean safeForThreadedUse;
     public final IBaritone baritone;
@@ -116,7 +124,7 @@ public class CalculationContext {
                 new BlockStateInterface(baritone.getPlayerContext(), forUseOnAnotherThread),
                 new ToolSet(baritone.getPlayerContext().player()),
                 Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway(),
-                Baritone.settings().allowWaterBucketFall.value && Inventory.isHotbarSlot(baritone.getPlayerContext().player().getInventory().findSlotMatchingItem(STACK_BUCKET_WATER)) && baritone.getPlayerContext().world().dimension() != Level.NETHER,
+                Baritone.settings().allowWaterBucketFall.value && Inventory.isHotbarSlot(baritone.getPlayerContext().player().getInventory().findSlotMatchingItem(getStackBucketWater())) && baritone.getPlayerContext().world().dimension() != Level.NETHER,
                 Baritone.settings().allowSprint.value && baritone.getPlayerContext().player().getFoodData().getFoodLevel() > 6,
                 frostWalkerLevel(baritone.getPlayerContext().player()),
                 waterSpeedMultiplier(baritone.getPlayerContext().player())
@@ -204,6 +212,18 @@ public class CalculationContext {
         miningValsFalling = new double[1 << MINING_CACHE_BITS];
         miningOwner = Thread.currentThread();
         bsi.claimCache();
+    }
+
+    public synchronized void claimSearchCaches(SearchCachePool.SearchBuffers buffers) {
+        if (miningOwner != null) {
+            return;
+        }
+        miningKeys = buffers.miningKeys;
+        miningKeysFalling = buffers.miningKeysFalling;
+        miningVals = buffers.miningVals;
+        miningValsFalling = buffers.miningValsFalling;
+        miningOwner = Thread.currentThread();
+        bsi.claimCache(buffers.bsiKeys, buffers.bsiVals);
     }
 
     public synchronized void releaseSearchCaches() {
