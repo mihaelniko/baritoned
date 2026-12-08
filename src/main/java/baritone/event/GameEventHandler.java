@@ -25,8 +25,11 @@ import baritone.api.event.listener.IGameEventListener;
 import baritone.api.utils.Helper;
 import baritone.api.utils.Pair;
 import baritone.cache.CachedChunk;
+import baritone.cache.CachedWorld;
 import baritone.cache.WorldProvider;
+import baritone.cache.WorldSectionIndex;
 import baritone.utils.BlockStateInterface;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -44,6 +47,8 @@ public final class GameEventHandler implements IEventBus, Helper {
     private final Baritone baritone;
 
     private final List<IGameEventListener> listeners = new CopyOnWriteArrayList<>();
+
+    private Level lastTrackedWorld;
 
     public GameEventHandler(Baritone baritone) {
         this.baritone = baritone;
@@ -99,28 +104,62 @@ public final class GameEventHandler implements IEventBus, Helper {
                 && world.getChunkSource().getChunk(event.getX(), event.getZ(), null, false) != null;
 
         if (event.isPostPopulate() || isPreUnload) {
+            LevelChunk chunk = world.getChunk(event.getX(), event.getZ());
+            if (event.isPostPopulate()) {
+                WorldSectionIndex index = WorldSectionIndex.forLevel(world);
+                if (index != null) {
+                    index.indexChunk(chunk);
+                }
+            }
             baritone.getWorldProvider().ifWorldLoaded(worldData -> {
-                LevelChunk chunk = world.getChunk(event.getX(), event.getZ());
                 worldData.getCachedWorld().queueForPacking(chunk);
             });
         }
-
+        if (state == EventState.POST && type == ChunkEvent.Type.UNLOAD) {
+            WorldSectionIndex index = WorldSectionIndex.forLevel(world);
+            if (index != null) {
+                index.removeChunk(event.getX(), event.getZ());
+            }
+        }
 
         listeners.forEach(l -> l.onChunkEvent(event));
     }
 
     @Override
     public void onBlockChange(BlockChangeEvent event) {
-        if (Baritone.settings().repackOnAnyBlockChange.value) {
-            final boolean keepingTrackOf = event.getBlocks().stream()
-                    .map(Pair::second).map(BlockState::getBlock)
-                    .anyMatch(CachedChunk.BLOCKS_TO_KEEP_TRACK_OF::contains);
-
-            if (keepingTrackOf) {
+        final Level world = baritone.getPlayerContext().world();
+        ChunkPos pos = event.getChunkPos();
+        if (world != null && world.getChunkSource().hasChunk(pos.x(), pos.z())) {
+            LevelChunk chunk = world.getChunk(pos.x(), pos.z());
+            int minY = world.getMinY();
+            long dirtySectionMask = 0L;
+            boolean keepingTrackOf = false;
+            for (Pair<BlockPos, BlockState> pair : event.getBlocks()) {
+                int secIdx = (pair.first().getY() - minY) >>> 4;
+                if (secIdx >= 0 && secIdx < 64) {
+                    dirtySectionMask |= 1L << secIdx;
+                } else {
+                    dirtySectionMask = -1L;
+                }
+                if (!keepingTrackOf && CachedChunk.BLOCKS_TO_KEEP_TRACK_OF.contains(pair.second().getBlock())) {
+                    keepingTrackOf = true;
+                }
+            }
+            WorldSectionIndex index = WorldSectionIndex.forLevel(world);
+            if (index != null && dirtySectionMask != 0L) {
+                index.refreshDirtySections(chunk, dirtySectionMask);
+            }
+            if (Baritone.settings().repackOnAnyBlockChange.value && dirtySectionMask != 0L) {
+                final long maskToQueue = dirtySectionMask;
+                final boolean tracked = keepingTrackOf;
                 baritone.getWorldProvider().ifWorldLoaded(worldData -> {
-                    final Level world = baritone.getPlayerContext().world();
-                    ChunkPos pos = event.getChunkPos();
-                    worldData.getCachedWorld().queueForPacking(world.getChunk(pos.x(), pos.z()));
+                    if (worldData.getCachedWorld() instanceof CachedWorld cw) {
+                        if (tracked || cw.getChunk(pos.x(), pos.z()) != null) {
+                            cw.queueDirtySections(chunk, maskToQueue);
+                        }
+                    } else if (tracked) {
+                        worldData.getCachedWorld().queueForPacking(chunk);
+                    }
                 });
             }
         }
@@ -138,6 +177,10 @@ public final class GameEventHandler implements IEventBus, Helper {
         WorldProvider cache = baritone.getWorldProvider();
 
         if (event.getState() == EventState.POST) {
+            if (lastTrackedWorld != null && lastTrackedWorld != event.getWorld()) {
+                WorldSectionIndex.clearLevel(lastTrackedWorld);
+            }
+            lastTrackedWorld = event.getWorld();
             cache.closeWorld();
             if (event.getWorld() != null) {
                 cache.initWorld(event.getWorld());
