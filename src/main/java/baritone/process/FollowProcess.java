@@ -22,59 +22,126 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
-import baritone.api.pathing.goals.GoalXZ;
 import baritone.api.process.IFollowProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
+import baritone.process.follow.VelocityPredictor;
 import baritone.utils.BaritoneProcessHelper;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
 
-import java.util.List;
+import java.util.*;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
- * Follow an entity
+ * Velocity-predictive entity pursuit process with last-known-position tracking, heading-relative
+ * offsets, optional standoff/kiting mode, nearest-K capping, and temporary failure blacklisting.
  *
  * @author leijurv
  */
 public final class FollowProcess extends BaritoneProcessHelper implements IFollowProcess {
 
+    private static final long FAILURE_BLACKLIST_TICKS = 100L;
+
     private Predicate<Entity> filter;
-    private List<Entity> cache;
+    private List<Entity> cache = Collections.emptyList();
     private boolean into; // walk straight into the target, regardless of settings
+
+    private final VelocityPredictor velocityPredictor = new VelocityPredictor();
+    private final Int2LongOpenHashMap blacklistedUntilTick = new Int2LongOpenHashMap();
+    private long lastScanTick = Long.MIN_VALUE;
+    private BlockPos lastKnownTargetPos;
+    private long lastSeenTick = Long.MIN_VALUE;
 
     public FollowProcess(Baritone baritone) {
         super(baritone);
+        blacklistedUntilTick.defaultReturnValue(Long.MIN_VALUE);
     }
 
     @Override
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
-        scanWorld();
-        Goal goal = new GoalComposite(cache.stream().map(this::towards).toArray(Goal[]::new));
+        long now = currentTick();
+        ensureScanned(now);
+
+        if (calcFailed && !cache.isEmpty()) {
+            Entity nearest = cache.get(0);
+            blacklistedUntilTick.put(nearest.getId(), now + FAILURE_BLACKLIST_TICKS);
+            cache = cache.stream()
+                    .filter(e -> blacklistedUntilTick.get(e.getId()) <= now)
+                    .collect(Collectors.toList());
+        }
+
+        if (cache.isEmpty()) {
+            if (!into && lastKnownTargetPos != null
+                    && now - lastSeenTick <= Baritone.settings().followLostTargetTicks.value) {
+                if (ctx.playerFeet().distSqr(lastKnownTargetPos) <= 4) {
+                    lastKnownTargetPos = null;
+                    return new PathingCommand(null, PathingCommandType.DEFER);
+                }
+                return new PathingCommand(
+                        new GoalNear(lastKnownTargetPos, Math.max(1, Baritone.settings().followRadius.value)),
+                        PathingCommandType.REVALIDATE_GOAL_AND_PATH
+                );
+            }
+            return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+
+        for (Entity e : cache) {
+            velocityPredictor.update(e.getId(), e.position(), now);
+        }
+        velocityPredictor.pruneStale(now, 200L);
+
+        Entity primary = cache.get(0);
+        lastKnownTargetPos = primary.blockPosition();
+        lastSeenTick = now;
+
+        int maxTargets = Math.max(1, Baritone.settings().followMaxTargets.value);
+        int count = Math.min(maxTargets, cache.size());
+        Goal[] goals = new Goal[count];
+        for (int i = 0; i < count; i++) {
+            goals[i] = towards(cache.get(i));
+        }
+        Goal goal = count == 1 ? goals[0] : new GoalComposite(goals);
         return new PathingCommand(goal, PathingCommandType.REVALIDATE_GOAL_AND_PATH);
     }
 
     private Goal towards(Entity following) {
-        BlockPos pos;
-        if (Baritone.settings().followOffsetDistance.value == 0 || into) {
-            pos = following.blockPosition();
-        } else {
-            GoalXZ g = GoalXZ.fromDirection(following.position(), Baritone.settings().followOffsetDirection.value, Baritone.settings().followOffsetDistance.value);
-            pos = new BetterBlockPos(g.getX(), following.position().y, g.getZ());
+        Vec3 basePos = following.position();
+        if (!into && Baritone.settings().followVelocityPrediction.value) {
+            double dist = ctx.player() != null ? following.distanceTo(ctx.player()) : 0.0;
+            double leadTicks = Math.min(12.0, Math.max(2.0, dist * 0.6));
+            basePos = velocityPredictor.predictPosition(
+                    following.getId(),
+                    basePos,
+                    leadTicks,
+                    Baritone.settings().followLeadMaxBlocks.value
+            );
         }
+
         if (into) {
-            return new GoalBlock(pos);
+            return new GoalBlock(new BetterBlockPos(basePos.x, basePos.y, basePos.z));
         }
+
+        Vec3 targetVec = VelocityPredictor.computeTargetPosition(
+                basePos,
+                following.getYRot(),
+                ctx.player() != null ? ctx.player().position() : null,
+                Baritone.settings().followOffsetDistance.value,
+                Baritone.settings().followOffsetDirection.value,
+                Baritone.settings().followRelativeToTargetHeading.value,
+                Baritone.settings().followStandoffDistance.value
+        );
+        BlockPos pos = new BetterBlockPos(targetVec.x, targetVec.y, targetVec.z);
         return new GoalNear(pos, Baritone.settings().followRadius.value);
     }
 
-
-    private boolean followable(Entity entity) {
+    private boolean followable(Entity entity, long now) {
         if (entity == null) {
             return false;
         }
@@ -84,21 +151,31 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
         if (entity.equals(ctx.player())) {
             return false;
         }
-        int maxDist = Baritone.settings().followTargetMaxDistance.value;
-        if (maxDist != 0 && entity.distanceToSqr(ctx.player()) > maxDist * maxDist) {
+        if (blacklistedUntilTick.get(entity.getId()) > now) {
             return false;
         }
-        // this used to also check that the entity is in ctx.entitiesStream(), which it is, because that's where
-        // scanWorld got it from. for every entity, twice a tick. 2000 mobs in a farm = 8 million equals a tick
+        int maxDist = Baritone.settings().followTargetMaxDistance.value;
+        if (maxDist != 0 && entity.distanceToSqr(ctx.player()) > (double) maxDist * maxDist) {
+            return false;
+        }
         return true;
     }
 
-    private void scanWorld() {
+    private void ensureScanned(long now) {
+        if (lastScanTick == now && cache != null) {
+            return;
+        }
+        lastScanTick = now;
         cache = ctx.entitiesStream()
-                .filter(this::followable)
+                .filter(e -> followable(e, now))
                 .filter(this.filter)
                 .distinct()
+                .sorted(Comparator.comparingDouble(e -> ctx.player() != null ? e.distanceToSqr(ctx.player()) : 0.0))
                 .collect(Collectors.toList());
+    }
+
+    private long currentTick() {
+        return ctx.world() != null ? ctx.world().getGameTime() : 0L;
     }
 
     @Override
@@ -106,18 +183,32 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
         if (filter == null) {
             return false;
         }
-        scanWorld();
-        return !cache.isEmpty();
+        long now = currentTick();
+        ensureScanned(now);
+        if (!cache.isEmpty()) {
+            return true;
+        }
+        return !into
+                && lastKnownTargetPos != null
+                && now - lastSeenTick <= Baritone.settings().followLostTargetTicks.value;
     }
 
     @Override
     public void onLostControl() {
         filter = null;
-        cache = null;
+        cache = Collections.emptyList();
+        velocityPredictor.clear();
+        blacklistedUntilTick.clear();
+        lastScanTick = Long.MIN_VALUE;
+        lastKnownTargetPos = null;
+        lastSeenTick = Long.MIN_VALUE;
     }
 
     @Override
     public String displayName0() {
+        if (cache.isEmpty() && lastKnownTargetPos != null) {
+            return "Following last known " + lastKnownTargetPos;
+        }
         return "Following " + cache;
     }
 
@@ -125,12 +216,20 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
     public void follow(Predicate<Entity> filter) {
         this.filter = filter;
         this.into = false;
+        this.lastScanTick = Long.MIN_VALUE;
+        this.lastKnownTargetPos = null;
+        this.velocityPredictor.clear();
+        this.blacklistedUntilTick.clear();
     }
 
     @Override
     public void pickup(Predicate<ItemStack> filter) {
         this.filter = e -> e instanceof ItemEntity && filter.test(((ItemEntity) e).getItem());
         this.into = true;
+        this.lastScanTick = Long.MIN_VALUE;
+        this.lastKnownTargetPos = null;
+        this.velocityPredictor.clear();
+        this.blacklistedUntilTick.clear();
     }
 
     @Override

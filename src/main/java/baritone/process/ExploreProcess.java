@@ -28,6 +28,7 @@ import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.api.utils.MyChunkPos;
 import baritone.cache.CachedWorld;
+import baritone.process.explore.SwathFrontierPlanner;
 import baritone.utils.BaritoneProcessHelper;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -48,6 +49,11 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
 
     private int distanceCompleted;
 
+    private SwathFrontierPlanner swathPlanner;
+    private List<BlockPos> lastSwathTargets;
+    private BlockPos lastPlayerPos;
+    private int consecutiveSwathFailures;
+
     private String cachedDisplayName = "Exploring";
 
     public ExploreProcess(Baritone baritone) {
@@ -63,6 +69,13 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
     public void explore(int centerX, int centerZ) {
         explorationOrigin = new BlockPos(centerX, 0, centerZ);
         distanceCompleted = 0;
+        int rd = (ctx.minecraft() != null && ctx.minecraft().options != null)
+                ? ctx.minecraft().options.renderDistance().get()
+                : 8;
+        swathPlanner = new SwathFrontierPlanner(centerX >> 4, centerZ >> 4, rd);
+        lastSwathTargets = null;
+        lastPlayerPos = null;
+        consecutiveSwathFailures = 0;
         cachedDisplayName = "Exploring around " + explorationOrigin;
     }
 
@@ -84,12 +97,27 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
     @Override
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         if (calcFailed) {
-            logDirect("Failed");
-            if (Baritone.settings().notificationOnExploreFinished.value) {
-                logNotification("Exploration failed", true);
+            if (Baritone.settings().exploreSwathMode.value
+                    && swathPlanner != null
+                    && lastSwathTargets != null
+                    && !lastSwathTargets.isEmpty()
+                    && ++consecutiveSwathFailures < 32) {
+                BlockPos feet = ctx.playerFeet();
+                BlockPos failed = lastSwathTargets.stream()
+                        .min(java.util.Comparator.comparingDouble(feet::distSqr))
+                        .orElse(lastSwathTargets.get(0));
+                swathPlanner.blacklistChunk(failed.getX() >> 4, failed.getZ() >> 4);
+                logDebug("ExploreProcess: blacklisting unreachable sector " + (failed.getX() >> 4) + "," + (failed.getZ() >> 4));
+            } else {
+                logDirect("Failed");
+                if (Baritone.settings().notificationOnExploreFinished.value) {
+                    logNotification("Exploration failed", true);
+                }
+                onLostControl();
+                return null;
             }
-            onLostControl();
-            return null;
+        } else {
+            consecutiveSwathFailures = 0;
         }
         IChunkFilter filter = calcFilter();
         if (!Baritone.settings().disableCompletionCheck.value && filter.countRemain() == 0) {
@@ -100,15 +128,57 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
             onLostControl();
             return null;
         }
-        Goal[] closestUncached = closestUncachedChunks(explorationOrigin, filter);
+        Goal[] closestUncached;
+        if (Baritone.settings().exploreSwathMode.value && this.filter == null && swathPlanner != null) {
+            closestUncached = nextSwathFrontiers(filter);
+        } else {
+            closestUncached = closestUncachedChunks(explorationOrigin, filter);
+        }
         if (closestUncached == null) {
             logDebug("awaiting region load from disk");
             cachedDisplayName = "Exploring around " + explorationOrigin + ", distance completed " + distanceCompleted + ", awaiting region load";
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
+        if (closestUncached.length == 0) {
+            logDirect("Explored all reachable chunks");
+            onLostControl();
+            return null;
+        }
         GoalComposite target = new GoalComposite(closestUncached);
         cachedDisplayName = "Exploring around " + explorationOrigin + ", distance completed " + distanceCompleted + ", currently going to " + target;
         return new PathingCommand(target, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
+    }
+
+    private Goal[] nextSwathFrontiers(IChunkFilter filter) {
+        BlockPos feet = ctx.playerFeet();
+        double hx = lastPlayerPos != null ? feet.getX() - lastPlayerPos.getX() : 0.0;
+        double hz = lastPlayerPos != null ? feet.getZ() - lastPlayerPos.getZ() : 0.0;
+        lastPlayerPos = feet;
+        int desired = Math.max(1, Baritone.settings().exploreChunkSetMinimumSize.value);
+        List<BlockPos> centers = swathPlanner.nextFrontierTargets(
+                feet.getX() >> 4,
+                feet.getZ() >> 4,
+                hx,
+                hz,
+                desired,
+                8,
+                (cx, cz) -> {
+                    switch (filter.isAlreadyExplored(cx, cz)) {
+                        case EXPLORED:
+                            return SwathFrontierPlanner.ChunkStatus.EXPLORED;
+                        case NOT_EXPLORED:
+                            return SwathFrontierPlanner.ChunkStatus.NOT_EXPLORED;
+                        default:
+                            return SwathFrontierPlanner.ChunkStatus.UNKNOWN;
+                    }
+                }
+        );
+        if (centers == null) {
+            return null;
+        }
+        distanceCompleted = swathPlanner.completedRing() * swathPlanner.swathStepChunks();
+        lastSwathTargets = centers;
+        return centers.stream().map(pos -> createGoal(pos.getX(), pos.getZ())).toArray(Goal[]::new);
     }
 
     private Goal[] closestUncachedChunks(BlockPos center, IChunkFilter filter) {
@@ -121,6 +191,9 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
             for (int dx = -dist; dx <= dist; dx++) {
                 int zval = dist - Math.abs(dx);
                 for (int mult = 0; mult < 2; mult++) {
+                    if (zval == 0 && mult == 1) {
+                        continue;
+                    }
                     int dz = (mult * 2 - 1) * zval; // dz can be either -zval or zval
                     int trueDist = Math.abs(dx) + Math.abs(dz);
                     if (trueDist != dist) {
@@ -299,6 +372,10 @@ public final class ExploreProcess extends BaritoneProcessHelper implements IExpl
     @Override
     public void onLostControl() {
         explorationOrigin = null;
+        swathPlanner = null;
+        lastSwathTargets = null;
+        lastPlayerPos = null;
+        consecutiveSwathFailures = 0;
         cachedDisplayName = "Exploring";
     }
 

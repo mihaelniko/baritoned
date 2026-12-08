@@ -1861,6 +1861,93 @@ public final class Settings {
     public final Setting<Integer> supplyOffloadFreeSlotThreshold = new Setting<>(2);
 
     /**
+     * Cluster ores into 26-connected veins in MineProcess, order veins via nearest-neighbor + 2-opt,
+     * and blacklist entire unreachable veins on path failure.
+     */
+    public final Setting<Boolean> mineVeinClustering = new Setting<>(true);
+
+    /**
+     * Use deterministic parallel strip tunnels with periodic poke-holes when MineProcess explores
+     * without known ores (replacing aimless GoalRunAway).
+     */
+    public final Setting<Boolean> mineStripLattice = new Setting<>(true);
+
+    /**
+     * Automatically choose the optimal Minecraft 26.3 Y level for the requested target ores when
+     * strip-mining in MineProcess.
+     */
+    public final Setting<Boolean> mineAutoTargetY = new Setting<>(true);
+
+    /**
+     * Spacing in blocks between parallel strip-mine tunnels in MineProcess (default 3).
+     */
+    public final Setting<Integer> mineStripSpacing = new Setting<>(3);
+
+    /**
+     * Enable modern 26.3 crop harvesting in FarmProcess (sweet berries, glow berries, torchflower,
+     * pitcher crop, kelp, chorus, and mushrooms).
+     */
+    public final Setting<Boolean> farmModernCrops = new Setting<>(true);
+
+    /**
+     * Enable bounded tree farming (felling trunks and replanting matching saplings inside farm bounds)
+     * in FarmProcess.
+     */
+    public final Setting<Boolean> farmTrees = new Setting<>(false);
+
+    /**
+     * Automatically till trampled dirt back into farmland using any carried hoe in FarmProcess.
+     */
+    public final Setting<Boolean> farmAutoHoe = new Setting<>(true);
+
+    /**
+     * Order FarmProcess harvest and planting targets in serpentine row sweeps to minimize backtracking.
+     */
+    public final Setting<Boolean> farmSerpentineSweep = new Setting<>(true);
+
+    /**
+     * Allow FarmProcess to apply bone meal to immature crops when carried.
+     */
+    public final Setting<Boolean> farmUseBonemeal = new Setting<>(true);
+
+    /**
+     * Use player-anchored swath-spaced frontier waypoints (spaced by ~2*renderDistance - 2 chunks)
+     * and unreachable-sector blacklisting in ExploreProcess.
+     */
+    public final Setting<Boolean> exploreSwathMode = new Setting<>(true);
+
+    /**
+     * Extrapolate moving target positions with an exponential moving average velocity predictor
+     * in FollowProcess.
+     */
+    public final Setting<Boolean> followVelocityPrediction = new Setting<>(true);
+
+    /**
+     * Maximum lookahead distance in blocks for velocity-predicted pursuit in FollowProcess.
+     */
+    public final Setting<Double> followLeadMaxBlocks = new Setting<>(4.0);
+
+    /**
+     * Number of ticks FollowProcess continues pursuing a target's last known position after it leaves range.
+     */
+    public final Setting<Integer> followLostTargetTicks = new Setting<>(100);
+
+    /**
+     * Interpret {@link #followOffsetDirection} relative to the target entity's facing yaw instead of world compass angle.
+     */
+    public final Setting<Boolean> followRelativeToTargetHeading = new Setting<>(false);
+
+    /**
+     * Minimum standoff/kiting distance in blocks for FollowProcess (0 disables kiting).
+     */
+    public final Setting<Double> followStandoffDistance = new Setting<>(0.0);
+
+    /**
+     * Maximum number of nearest targets included in FollowProcess's GoalComposite.
+     */
+    public final Setting<Integer> followMaxTargets = new Setting<>(8);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;
