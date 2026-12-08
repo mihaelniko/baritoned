@@ -51,11 +51,18 @@ public enum ForWaypoints implements IDatatypeFor<IWaypoint[]> {
     }
 
     public static IWaypointCollection waypoints(IBaritone baritone) {
+        if (baritone == null || baritone.getWorldProvider() == null || baritone.getWorldProvider().getCurrentWorld() == null) {
+            return null;
+        }
         return baritone.getWorldProvider().getCurrentWorld().getWaypoints();
     }
 
     public static IWaypoint[] getWaypoints(IBaritone baritone) {
-        return waypoints(baritone).getAllWaypoints().stream()
+        IWaypointCollection collection = waypoints(baritone);
+        if (collection == null) {
+            return new IWaypoint[0];
+        }
+        return collection.getAllWaypoints().stream()
                 .sorted(Comparator.comparingLong(IWaypoint::getCreationTimestamp).reversed())
                 .toArray(IWaypoint[]::new);
     }
@@ -68,7 +75,11 @@ public enum ForWaypoints implements IDatatypeFor<IWaypoint[]> {
     }
 
     public static IWaypoint[] getWaypointsByTag(IBaritone baritone, IWaypoint.Tag tag) {
-        return waypoints(baritone).getByTag(tag).stream()
+        IWaypointCollection collection = waypoints(baritone);
+        if (collection == null) {
+            return new IWaypoint[0];
+        }
+        return collection.getByTag(tag).stream()
                 .sorted(Comparator.comparingLong(IWaypoint::getCreationTimestamp).reversed())
                 .toArray(IWaypoint[]::new);
     }

@@ -33,6 +33,7 @@ import baritone.api.utils.SettingsUtil;
 import baritone.behavior.Behavior;
 import baritone.command.argument.ArgConsumer;
 import baritone.command.argument.CommandArguments;
+import baritone.command.argument.CommandTokenizer;
 import baritone.command.manager.CommandManager;
 import com.mojang.blaze3d.Blaze3D;
 import net.minecraft.ChatFormatting;
@@ -104,9 +105,35 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
         if (msg.isEmpty()) {
             return this.runCommand("help");
         }
-        Pair<String, List<ICommandArgument>> pair = CommandManager.expand(msg);
+        List<CommandTokenizer.ChainSegment> chain = CommandTokenizer.splitChain(msg);
+        if (chain.size() > 1) {
+            boolean anyRan = false;
+            boolean lastOk = true;
+            for (CommandTokenizer.ChainSegment seg : chain) {
+                if (seg.text.isEmpty()) {
+                    continue;
+                }
+                if (seg.opBefore == CommandTokenizer.ChainOp.AND && !lastOk) {
+                    continue;
+                }
+                lastOk = runSingleCommand(seg.text);
+                if (lastOk) {
+                    anyRan = true;
+                }
+            }
+            return anyRan;
+        }
+        return runSingleCommand(msg);
+    }
+
+    private boolean runSingleCommand(String msg) {
+        String trimmed = msg.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        Pair<String, List<ICommandArgument>> pair = CommandManager.expand(trimmed);
         String command = pair.first();
-        String rest = msg.substring(pair.first().length());
+        String rest = trimmed.substring(Math.min(trimmed.length(), command.length()));
         ArgConsumer argc = new ArgConsumer(this.manager, pair.second());
         if (!argc.hasAny()) {
             Settings.Setting setting = settings.byLowerName.get(command.toLowerCase(Locale.US));
@@ -134,8 +161,9 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
             }
         }
 
-        // If the command exists, then handle echoing the input
-        if (this.manager.getCommand(pair.first()) != null) {
+        boolean isKnown = this.manager.getCommand(pair.first()) != null
+                || (this.manager instanceof CommandManager cm && cm.getMacroManager().hasMacro(pair.first()));
+        if (isKnown) {
             logRanCommand(command, rest);
         }
 
@@ -153,25 +181,33 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
             return;
         }
         String msg = prefix.substring(commandPrefix.length());
-        List<ICommandArgument> args = CommandArguments.from(msg, true);
-        Stream<String> stream = tabComplete(msg);
-        if (args.size() == 1) {
+        CommandTokenizer.ChainSegment active = CommandTokenizer.activeChainSegment(msg);
+        List<ICommandArgument> args = CommandArguments.from(active.text, true);
+        Stream<String> stream = tabComplete(active.text);
+        int localTokenStart = CommandTokenizer.lastTokenStart(msg);
+        if (active.opBefore == CommandTokenizer.ChainOp.START && args.size() == 1 && localTokenStart == 0) {
             stream = stream.map(x -> commandPrefix + x);
+            event.rangeStart = 0;
+        } else {
+            event.rangeStart = commandPrefix.length() + localTokenStart;
         }
         event.completions = stream.toArray(String[]::new);
     }
 
     public Stream<String> tabComplete(String msg) {
         try {
-            List<ICommandArgument> args = CommandArguments.from(msg, true);
+            CommandTokenizer.ChainSegment active = CommandTokenizer.activeChainSegment(msg);
+            List<ICommandArgument> args = CommandArguments.from(active.text, true);
             ArgConsumer argc = new ArgConsumer(this.manager, args);
             if (argc.hasAtMost(2)) {
                 if (argc.hasExactly(1)) {
-                    return new TabCompleteHelper()
+                    TabCompleteHelper helper = new TabCompleteHelper()
                             .addCommands(this.manager)
-                            .addSettings()
-                            .filterPrefix(argc.getString())
-                            .stream();
+                            .addSettings();
+                    if (this.manager instanceof CommandManager cm) {
+                        helper.append(cm.getMacroManager().getMacroNames().stream());
+                    }
+                    return helper.filterPrefix(argc.getString()).stream();
                 }
                 Settings.Setting setting = settings.byLowerName.get(argc.getString().toLowerCase(Locale.US));
                 if (setting != null && !setting.isJavaOnly()) {
@@ -188,7 +224,7 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
                     }
                 }
             }
-            return this.manager.tabComplete(msg);
+            return this.manager.tabComplete(active.text);
         } catch (CommandNotEnoughArgumentsException ignored) { // Shouldn't happen, the operation is safe
             return Stream.empty();
         }

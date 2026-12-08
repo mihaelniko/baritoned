@@ -17,16 +17,22 @@
 
 package baritone.command.defaults;
 
+import baritone.Baritone;
 import baritone.api.IBaritone;
+import baritone.api.cache.IWorldData;
 import baritone.api.command.Command;
 import baritone.api.command.argument.IArgConsumer;
 import baritone.api.command.exception.CommandException;
+import baritone.api.command.exception.CommandInvalidStateException;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 public class SaveAllCommand extends Command {
+
+    private final AtomicBoolean inFlight = new AtomicBoolean(false);
 
     public SaveAllCommand(IBaritone baritone) {
         super(baritone, "saveall");
@@ -35,8 +41,23 @@ public class SaveAllCommand extends Command {
     @Override
     public void execute(String label, IArgConsumer args) throws CommandException {
         args.requireMax(0);
-        ctx.worldData().getCachedWorld().save();
-        logDirect("Saved");
+        IWorldData worldData = ctx.worldData();
+        if (worldData == null) {
+            throw new CommandInvalidStateException("World data is not available");
+        }
+        if (!inFlight.compareAndSet(false, true)) {
+            logDirect("Cache save is already in progress...");
+            return;
+        }
+        logDirect("Saving world cache asynchronously...");
+        Baritone.getExecutor().execute(() -> {
+            try {
+                worldData.getCachedWorld().save();
+                logDirect("Saved");
+            } finally {
+                inFlight.set(false);
+            }
+        });
     }
 
     @Override
@@ -46,13 +67,13 @@ public class SaveAllCommand extends Command {
 
     @Override
     public String getShortDesc() {
-        return "Saves Baritone's cache for this world";
+        return "Saves Baritone's cache for this world (async)";
     }
 
     @Override
     public List<String> getLongDesc() {
         return Arrays.asList(
-                "The saveall command saves Baritone's world cache.",
+                "The saveall command saves Baritone's world cache asynchronously.",
                 "",
                 "Usage:",
                 "> saveall"

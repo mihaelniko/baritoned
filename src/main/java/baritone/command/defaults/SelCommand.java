@@ -60,8 +60,9 @@ public class SelCommand extends Command {
 
     private ISelectionManager manager = baritone.getSelectionManager();
     private BetterBlockPos pos1 = null;
-    private ISchematic clipboard = null;
-    private Vec3i clipboardOffset = null;
+    private volatile ISchematic clipboard = null;
+    private volatile Vec3i clipboardOffset = null;
+    private final java.util.concurrent.atomic.AtomicBoolean copyInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     public SelCommand(IBaritone baritone) {
         super(baritone, "sel", "selection", "s");
@@ -205,34 +206,46 @@ public class SelCommand extends Command {
             if (selections.length < 1) {
                 throw new CommandInvalidStateException("No selections");
             }
-            BlockStateInterface bsi = new BlockStateInterface(ctx);
-            BetterBlockPos origin = selections[0].min();
-            CompositeSchematic composite = new CompositeSchematic(0, 0, 0);
-            for (ISelection selection : selections) {
-                BetterBlockPos min = selection.min();
-                origin = new BetterBlockPos(
-                        Math.min(origin.x, min.x),
-                        Math.min(origin.y, min.y),
-                        Math.min(origin.z, min.z)
-                );
+            if (!copyInFlight.compareAndSet(false, true)) {
+                logDirect("Selection copy already in progress...");
+                return;
             }
-            for (ISelection selection : selections) {
-                Vec3i size = selection.size();
-                BetterBlockPos min = selection.min();
-                SparseSchematic.Builder builder = new SparseSchematic.Builder(size.getX(), size.getY(), size.getZ());
-                for (int x = 0; x < size.getX(); x++) {
-                    for (int y = 0; y < size.getY(); y++) {
-                        for (int z = 0; z < size.getZ(); z++) {
-                            builder.set(x, y, z, bsi.get0(min.x + x, min.y + y, min.z + z));
-                        }
+            BlockStateInterface bsi = new BlockStateInterface(ctx, true);
+            ISelection[] snapshotSelections = Arrays.copyOf(selections, selections.length);
+            logDirect("Copying selection asynchronously...");
+            Baritone.getExecutor().execute(() -> {
+                try {
+                    BetterBlockPos origin = snapshotSelections[0].min();
+                    CompositeSchematic composite = new CompositeSchematic(0, 0, 0);
+                    for (ISelection selection : snapshotSelections) {
+                        BetterBlockPos min = selection.min();
+                        origin = new BetterBlockPos(
+                                Math.min(origin.x, min.x),
+                                Math.min(origin.y, min.y),
+                                Math.min(origin.z, min.z)
+                        );
                     }
+                    for (ISelection selection : snapshotSelections) {
+                        Vec3i size = selection.size();
+                        BetterBlockPos min = selection.min();
+                        SparseSchematic.Builder builder = new SparseSchematic.Builder(size.getX(), size.getY(), size.getZ());
+                        for (int x = 0; x < size.getX(); x++) {
+                            for (int y = 0; y < size.getY(); y++) {
+                                for (int z = 0; z < size.getZ(); z++) {
+                                    builder.set(x, y, z, bsi.get0(min.x + x, min.y + y, min.z + z));
+                                }
+                            }
+                        }
+                        ISchematic schematic = builder.build();
+                        composite.put(schematic, min.x - origin.x, min.y - origin.y, min.z - origin.z);
+                    }
+                    clipboard = composite;
+                    clipboardOffset = origin.subtract(pos);
+                    logDirect("Selection copied");
+                } finally {
+                    copyInFlight.set(false);
                 }
-                ISchematic schematic = builder.build();
-                composite.put(schematic, min.x - origin.x, min.y - origin.y, min.z - origin.z);
-            }
-            clipboard = composite;
-            clipboardOffset = origin.subtract(pos);
-            logDirect("Selection copied");
+            });
         } else if (action == Action.PASTE) {
             BetterBlockPos playerPos = ctx.viewerPos();
             BetterBlockPos pos = args.hasAny() ? args.getDatatypePost(RelativeBlockPos.INSTANCE, playerPos) : playerPos;

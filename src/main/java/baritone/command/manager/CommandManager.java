@@ -30,27 +30,41 @@ import baritone.api.command.registry.Registry;
 import baritone.api.utils.Pair;
 import baritone.command.argument.ArgConsumer;
 import baritone.command.argument.CommandArguments;
+import baritone.command.argument.CommandTokenizer;
 import baritone.command.defaults.DefaultCommands;
+import baritone.command.macro.MacroManager;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Stream;
 
-
 /**
- * The default, internal implementation of {@link ICommandManager}
+ * The default, internal implementation of {@link ICommandManager} with CLI 2.0 quoting,
+ * command chaining ({@code ;} / {@code &&}), and persistent macro dispatch.
  *
  * @author Brady
  * @since 9/21/2019
  */
 public class CommandManager implements ICommandManager {
 
+    public static final int MAX_MACRO_DEPTH = 8;
+
     private final Registry<ICommand> registry = new Registry<>();
     private final Baritone baritone;
+    private final MacroManager macroManager;
+    private final ThreadLocal<Integer> macroDepth = ThreadLocal.withInitial(() -> 0);
 
     public CommandManager(Baritone baritone) {
         this.baritone = baritone;
-        DefaultCommands.createAll(baritone).forEach(this.registry::register);
+        this.macroManager = new MacroManager(baritone != null ? baritone.getDirectory().resolve("macros.json") : null);
+        if (baritone != null) {
+            DefaultCommands.createAll(baritone).forEach(this.registry::register);
+        }
+    }
+
+    public MacroManager getMacroManager() {
+        return this.macroManager;
     }
 
     @Override
@@ -65,8 +79,12 @@ public class CommandManager implements ICommandManager {
 
     @Override
     public ICommand getCommand(String name) {
+        if (name == null) {
+            return null;
+        }
+        String lower = name.toLowerCase(Locale.US);
         for (ICommand command : this.registry.entries) {
-            if (command.getNames().contains(name.toLowerCase(Locale.US))) {
+            if (command.getNames().contains(lower)) {
                 return command;
             }
         }
@@ -75,16 +93,68 @@ public class CommandManager implements ICommandManager {
 
     @Override
     public boolean execute(String string) {
-        return this.execute(expand(string));
+        if (string == null || string.trim().isEmpty()) {
+            return false;
+        }
+        List<CommandTokenizer.ChainSegment> chain = CommandTokenizer.splitChain(string);
+        if (chain.size() <= 1) {
+            return this.execute(expand(string));
+        }
+        boolean anyExecuted = false;
+        boolean lastOk = true;
+        for (CommandTokenizer.ChainSegment seg : chain) {
+            if (seg.text.isEmpty()) {
+                continue;
+            }
+            if (seg.opBefore == CommandTokenizer.ChainOp.AND && !lastOk) {
+                continue;
+            }
+            lastOk = this.executeSingle(expand(seg.text));
+            if (lastOk) {
+                anyExecuted = true;
+            }
+        }
+        return anyExecuted;
     }
 
     @Override
     public boolean execute(Pair<String, List<ICommandArgument>> expanded) {
+        return executeSingle(expanded);
+    }
+
+    private boolean executeSingle(Pair<String, List<ICommandArgument>> expanded) {
         ExecutionWrapper execution = this.from(expanded);
         if (execution != null) {
-            execution.execute();
+            return execution.execute();
         }
-        return execution != null;
+        // Fallback to user-defined macro invocation with recursion protection
+        String label = expanded.first();
+        String macroBody = macroManager.getMacro(label);
+        if (macroBody != null) {
+            int depth = macroDepth.get();
+            if (depth >= MAX_MACRO_DEPTH) {
+                if (baritone != null) {
+                    baritone.getCommandManager();
+                }
+                return false;
+            }
+            List<String> argValues = new ArrayList<>(expanded.second().size());
+            for (ICommandArgument arg : expanded.second()) {
+                argValues.add(arg.getValue());
+            }
+            String expandedBody = MacroManager.expandBody(macroBody, argValues);
+            macroDepth.set(depth + 1);
+            try {
+                return this.execute(expandedBody);
+            } finally {
+                if (depth == 0) {
+                    macroDepth.remove();
+                } else {
+                    macroDepth.set(depth);
+                }
+            }
+        }
+        return false;
     }
 
     @Override
@@ -95,12 +165,14 @@ public class CommandManager implements ICommandManager {
 
     @Override
     public Stream<String> tabComplete(String prefix) {
-        Pair<String, List<ICommandArgument>> pair = expand(prefix, true);
+        CommandTokenizer.ChainSegment active = CommandTokenizer.activeChainSegment(prefix);
+        Pair<String, List<ICommandArgument>> pair = expand(active.text, true);
         String label = pair.first();
         List<ICommandArgument> args = pair.second();
         if (args.isEmpty()) {
             return new TabCompleteHelper()
-                    .addCommands(this.baritone.getCommandManager())
+                    .addCommands(this)
+                    .append(this.macroManager.getMacroNames().stream())
                     .filterPrefix(label)
                     .stream();
         } else {
@@ -117,8 +189,11 @@ public class CommandManager implements ICommandManager {
     }
 
     private static Pair<String, List<ICommandArgument>> expand(String string, boolean preserveEmptyLast) {
-        String label = string.split("\\s", 2)[0];
-        List<ICommandArgument> args = CommandArguments.from(string.substring(label.length()), preserveEmptyLast);
+        String trimmedLead = string == null ? "" : stripLeadingWhitespace(string);
+        String[] split = trimmedLead.split("\\s", 2);
+        String label = split.length > 0 ? split[0] : "";
+        String remainder = trimmedLead.substring(label.length());
+        List<ICommandArgument> args = CommandArguments.from(remainder, preserveEmptyLast);
         return new Pair<>(label, args);
     }
 
@@ -126,11 +201,20 @@ public class CommandManager implements ICommandManager {
         return expand(string, false);
     }
 
+    private static String stripLeadingWhitespace(String s) {
+        int i = 0;
+        int len = s.length();
+        while (i < len && Character.isWhitespace(s.charAt(i))) {
+            i++;
+        }
+        return i == 0 ? s : s.substring(i);
+    }
+
     private static final class ExecutionWrapper {
 
-        private ICommand command;
-        private String label;
-        private ArgConsumer args;
+        private final ICommand command;
+        private final String label;
+        private final ArgConsumer args;
 
         private ExecutionWrapper(ICommand command, String label, ArgConsumer args) {
             this.command = command;
@@ -138,16 +222,17 @@ public class CommandManager implements ICommandManager {
             this.args = args;
         }
 
-        private void execute() {
+        private boolean execute() {
             try {
                 this.command.execute(this.label, this.args);
+                return true;
             } catch (Throwable t) {
-                // Create a handleable exception, wrap if needed
                 ICommandException exception = t instanceof ICommandException
                         ? (ICommandException) t
                         : new CommandUnhandledException(t);
 
                 exception.handle(command, args.getArgs());
+                return false;
             }
         }
 

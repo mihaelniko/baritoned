@@ -17,15 +17,21 @@
 
 package baritone.command.defaults;
 
+import baritone.Baritone;
+import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.cache.IWorldData;
 import baritone.api.command.Command;
 import baritone.api.command.argument.IArgConsumer;
 import baritone.api.command.datatypes.BlockById;
 import baritone.api.command.exception.CommandException;
+import baritone.api.command.exception.CommandInvalidStateException;
 import baritone.api.command.helpers.TabCompleteHelper;
 import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.BlockOptionalMetaLookup;
 import baritone.cache.CachedChunk;
 import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -33,14 +39,20 @@ import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.level.block.Block;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 import static baritone.api.command.IBaritoneChatControl.FORCE_COMMAND_PREFIX;
 
+/**
+ * Asynchronous block finder querying both loaded chunks (via {@code WorldSectionIndex} /
+ * {@code FasterWorldScanner}) and {@code CachedWorld}, deduplicated and sorted nearest-first.
+ */
 public class FindCommand extends Command {
+
+    private static final int MAX_DISPLAY_RESULTS = 25;
+    private final AtomicBoolean inFlight = new AtomicBoolean(false);
 
     public FindCommand(IBaritone baritone) {
         super(baritone, "find");
@@ -53,31 +65,63 @@ public class FindCommand extends Command {
         while (args.hasAny()) {
             toFind.add(args.getDatatypeFor(BlockById.INSTANCE));
         }
-        BetterBlockPos origin = ctx.playerFeet();
-        Component[] components = toFind.stream()
-                .flatMap(block ->
-                        ctx.worldData().getCachedWorld().getLocationsOf(
-                                BuiltInRegistries.BLOCK.getKey(block).getPath(),
-                                Integer.MAX_VALUE,
-                                origin.x,
-                                origin.z, // this was origin.y, so it searched around (x, your height) instead of where you are
-                                4
-                        ).stream()
-                )
-                .map(BetterBlockPos::new)
-                .map(this::positionToComponent)
-                .toArray(Component[]::new);
-        if (components.length > 0) {
-            Arrays.asList(components).forEach(this::logDirect);
-        } else {
-            logDirect("No positions known, are you sure the blocks are cached?");
+        IWorldData worldData = ctx.worldData();
+        if (worldData == null || ctx.player() == null) {
+            throw new CommandInvalidStateException("World data is not available");
         }
+        if (!inFlight.compareAndSet(false, true)) {
+            logDirect("A #find scan is already running...");
+            return;
+        }
+        BetterBlockPos origin = ctx.playerFeet();
+        BlockOptionalMetaLookup lookup = new BlockOptionalMetaLookup(toFind.toArray(new Block[0]));
+        logDirect("Searching loaded and cached chunks...");
+        Baritone.getExecutor().execute(() -> {
+            try {
+                Set<BetterBlockPos> found = new LinkedHashSet<>();
+                List<BlockPos> loaded = BaritoneAPI.getProvider().getWorldScanner()
+                        .scanChunkRadius(ctx, lookup, 128, 10, 32);
+                if (loaded != null) {
+                    for (BlockPos p : loaded) {
+                        found.add(BetterBlockPos.from(p));
+                    }
+                }
+                for (Block block : toFind) {
+                    List<BlockPos> cached = worldData.getCachedWorld().getLocationsOf(
+                            BuiltInRegistries.BLOCK.getKey(block).getPath(),
+                            128,
+                            origin.x,
+                            origin.z,
+                            4
+                    );
+                    if (cached != null) {
+                        for (BlockPos p : cached) {
+                            found.add(BetterBlockPos.from(p));
+                        }
+                    }
+                }
+                if (found.isEmpty()) {
+                    logDirect("No positions found in loaded or cached chunks.");
+                    return;
+                }
+                List<BetterBlockPos> sorted = new ArrayList<>(found);
+                sorted.sort(Comparator.comparingDouble(origin::distSqr));
+                int shown = Math.min(MAX_DISPLAY_RESULTS, sorted.size());
+                logDirect(String.format("Found %d match(es) (showing nearest %d):", sorted.size(), shown));
+                for (int i = 0; i < shown; i++) {
+                    logDirect(positionToComponent(sorted.get(i), origin));
+                }
+            } finally {
+                inFlight.set(false);
+            }
+        });
     }
 
-    private Component positionToComponent(BetterBlockPos pos) {
+    private Component positionToComponent(BetterBlockPos pos, BetterBlockPos origin) {
         String positionText = String.format("%s %s %s", pos.x, pos.y, pos.z);
         String command = String.format("%sgoal %s", FORCE_COMMAND_PREFIX, positionText);
-        MutableComponent baseComponent = Component.literal(pos.toString());
+        int dist = (int) Math.round(Math.sqrt(origin.distSqr(pos)));
+        MutableComponent baseComponent = Component.literal(String.format("%s (%dm)", pos, dist));
         MutableComponent hoverComponent = Component.literal("Click to set goal to this position");
         baseComponent.setStyle(baseComponent.getStyle()
                 .withColor(ChatFormatting.GRAY)
@@ -102,17 +146,16 @@ public class FindCommand extends Command {
 
     @Override
     public String getShortDesc() {
-        return "Find positions of a certain block";
+        return "Find positions of a certain block (loaded + cached, async)";
     }
 
     @Override
     public List<String> getLongDesc() {
         return Arrays.asList(
-                "The find command searches through Baritone's cache and attempts to find the location of the block.",
-                "Tab completion will suggest only cached blocks and uncached blocks can not be found.",
+                "Asynchronously searches both loaded chunks (via WorldSectionIndex) and Baritone's disk cache for matching blocks, sorted nearest-first.",
                 "",
                 "Usage:",
-                "> find <block> [...] - Try finding the listed blocks"
+                "> find <block> [...] - Find the listed blocks"
         );
     }
 }

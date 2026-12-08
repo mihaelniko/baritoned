@@ -22,8 +22,6 @@ import baritone.api.command.exception.CommandInvalidArgumentException;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * @author LoganDark
@@ -32,30 +30,21 @@ public final class CommandArguments {
 
     private CommandArguments() {}
 
-    private static final Pattern ARG_PATTERN = Pattern.compile("\\S+");
-
     /**
-     * Turn a string into a list of {@link ICommandArgument}s. This is needed because of {@link ICommandArgument#getRawRest()}
+     * Turn a string into a list of {@link ICommandArgument}s with shell-style quoting and escaping.
+     * Preserves exact {@link ICommandArgument#getRawRest()} slices.
      *
      * @param string            The string to convert
-     * @param preserveEmptyLast If the string ends with whitespace, add an empty {@link ICommandArgument} to the end This
-     *                          is useful for tab completion
+     * @param preserveEmptyLast If the string ends with whitespace, add an empty {@link ICommandArgument} to the end.
+     *                          This is useful for tab completion.
      * @return A list of {@link ICommandArgument}s
      */
     public static List<ICommandArgument> from(String string, boolean preserveEmptyLast) {
-        List<ICommandArgument> args = new ArrayList<>();
-        Matcher argMatcher = ARG_PATTERN.matcher(string);
-        int lastEnd = -1;
-        while (argMatcher.find()) {
-            args.add(new CommandArgument(
-                    args.size(),
-                    argMatcher.group(),
-                    string.substring(argMatcher.start())
-            ));
-            lastEnd = argMatcher.end();
-        }
-        if (preserveEmptyLast && lastEnd < string.length()) {
-            args.add(new CommandArgument(args.size(), "", ""));
+        List<CommandTokenizer.Token> tokens = CommandTokenizer.tokenize(string, preserveEmptyLast);
+        List<ICommandArgument> args = new ArrayList<>(tokens.size());
+        for (int i = 0; i < tokens.size(); i++) {
+            CommandTokenizer.Token tok = tokens.get(i);
+            args.add(new CommandArgument(i, tok.value, tok.rawRest));
         }
         return args;
     }

@@ -22,9 +22,11 @@ import baritone.api.cache.IWaypoint;
 import baritone.api.cache.IWorldData;
 import baritone.api.cache.Waypoint;
 import baritone.api.event.events.BlockInteractEvent;
+import baritone.api.event.events.RenderEvent;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.Helper;
 import baritone.utils.BlockStateInterface;
+import baritone.utils.WaypointRenderer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -96,6 +98,11 @@ public class WaypointBehavior extends Behavior {
                         )
                 )));
         Helper.HELPER.logDirect(component);
+    }
+
+    @Override
+    public void onRenderPass(RenderEvent event) {
+        WaypointRenderer.render(event, baritone);
     }
 
 }

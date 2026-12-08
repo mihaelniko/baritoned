@@ -26,9 +26,15 @@ public final class TabCompleteEvent extends Cancellable {
 
     public final String prefix;
     public String[] completions;
+    /**
+     * Optional start index in {@link #prefix} for replacing the active token (e.g. inside quotes
+     * or after command-chain separators). {@code -1} uses legacy last-space detection.
+     */
+    public int rangeStart;
 
     public TabCompleteEvent(String prefix) {
         this.prefix = prefix;
         this.completions = null;
+        this.rangeStart = -1;
     }
 }

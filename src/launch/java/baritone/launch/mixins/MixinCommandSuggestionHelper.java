@@ -98,7 +98,10 @@ public class MixinCommandSuggestionHelper {
             if (event.completions.length == 0) {
                 this.pendingSuggestions = Suggestions.empty();
             } else {
-                StringRange range = StringRange.between(prefix.lastIndexOf(" ") + 1, prefix.length()); // if there is no space this starts at 0
+                int rangeStart = event.rangeStart >= 0 && event.rangeStart <= prefix.length()
+                        ? event.rangeStart
+                        : prefix.lastIndexOf(" ") + 1;
+                StringRange range = StringRange.between(rangeStart, prefix.length());
 
                 List<Suggestion> suggestionList = Stream.of(event.completions)
                         .map(s -> new Suggestion(range, s))

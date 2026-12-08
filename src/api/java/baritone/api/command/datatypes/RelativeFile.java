@@ -90,7 +90,7 @@ public enum RelativeFile implements IDatatypePost<File, File> {
                 .map(f -> (currentPath.isAbsolute() ? f : basePath.relativize(f.toPath()).toString()) +
                         (f.isDirectory() ? File.separator : ""))
                 .filter(s -> s.toLowerCase(Locale.US).startsWith(currentPathStringThing.toLowerCase(Locale.US)))
-                .filter(s -> !s.contains(" "));
+                .map(s -> s.contains(" ") ? "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" : s);
     }
 
     @Deprecated

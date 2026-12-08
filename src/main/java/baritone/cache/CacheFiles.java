@@ -23,7 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
-final class CacheFiles {
+public final class CacheFiles {
 
     private CacheFiles() {}
 
@@ -32,7 +32,7 @@ final class CacheFiles {
      * save that gets cut off (a crash, or the JVM exiting while a worker thread is still writing) leaves the previous
      * file intact instead of a truncated one.
      */
-    static void moveIntoPlace(Path source, Path target) throws IOException {
+    public static void moveIntoPlace(Path source, Path target) throws IOException {
         try {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {

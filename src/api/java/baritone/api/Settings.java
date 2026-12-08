@@ -1948,6 +1948,41 @@ public final class Settings {
     public final Setting<Integer> followMaxTargets = new Setting<>(8);
 
     /**
+     * Render 3D in-world markers for saved waypoints in the current dimension.
+     */
+    public final Setting<Boolean> renderWaypoints = new Setting<>(true);
+
+    /**
+     * Render 3D waypoint markers through walls (ignoring depth).
+     */
+    public final Setting<Boolean> renderWaypointsIgnoreDepth = new Setting<>(true);
+
+    /**
+     * Maximum distance in blocks from the player at which 3D waypoint markers are rendered (0 = unlimited).
+     */
+    public final Setting<Integer> renderWaypointsMaxDistance = new Setting<>(256);
+
+    /**
+     * Color of HOME waypoint 3D markers.
+     */
+    public final Setting<Color> colorWaypointHome = new Setting<>(Color.CYAN);
+
+    /**
+     * Color of DEATH waypoint 3D markers.
+     */
+    public final Setting<Color> colorWaypointDeath = new Setting<>(Color.RED);
+
+    /**
+     * Color of BED waypoint 3D markers.
+     */
+    public final Setting<Color> colorWaypointBed = new Setting<>(Color.YELLOW);
+
+    /**
+     * Color of USER waypoint 3D markers.
+     */
+    public final Setting<Color> colorWaypointUser = new Setting<>(Color.MAGENTA);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;
