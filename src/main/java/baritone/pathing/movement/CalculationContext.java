@@ -110,6 +110,10 @@ public class CalculationContext {
     public final boolean allowMultiMlg;
     public final int maxFallHeightHayBale;
     public final MlgStrategy bestMlgStrategy;
+    public final boolean canUseWindCharge;
+    public final int windChargeMaxClimbHeight;
+    public final int windChargeMaxGap;
+    public final double windChargeActionPenalty;
     public final double crawlOneBlockCost;
     public final double underwaterOxygenPenalty;
     public final boolean allowPlaceInFluidsSource;
@@ -169,6 +173,11 @@ public class CalculationContext {
                         Baritone.settings().allowWaterBucketFall.value,
                         Baritone.settings().allowMultiMlg.value,
                         PlayerAttributesSnapshot.doesWaterEvaporate(baritone.getPlayerContext().world())
+                ),
+                Baritone.settings().allowWindCharge.value
+                        && WindChargePhysics.hasUsableWindCharge(
+                        baritone.getPlayerContext().player(),
+                        Baritone.settings().windChargeMinReserve.value
                 )
         );
     }
@@ -225,6 +234,25 @@ public class CalculationContext {
     }
 
     protected CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, Level world, WorldData worldData, BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeedMultiplier, PlayerAttributesSnapshot attributesSnapshot, MlgStrategy mlgStrategy) {
+        this(
+                baritone,
+                forUseOnAnotherThread,
+                world,
+                worldData,
+                bsi,
+                toolSet,
+                hasThrowaway,
+                hasWaterBucket,
+                canSprint,
+                frostWalker,
+                waterSpeedMultiplier,
+                attributesSnapshot,
+                mlgStrategy,
+                Baritone.settings().allowWindCharge.value
+        );
+    }
+
+    protected CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, Level world, WorldData worldData, BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeedMultiplier, PlayerAttributesSnapshot attributesSnapshot, MlgStrategy mlgStrategy, boolean hasUsableWindCharge) {
         this.precomputedData = PrecomputedData.forCurrentSettings();
         this.safeForThreadedUse = forUseOnAnotherThread;
         this.baritone = baritone;
@@ -268,6 +296,10 @@ public class CalculationContext {
                 this.allowMultiMlg,
                 this.attributes.waterEvaporates
         ) ? mlgStrategy : null;
+        this.canUseWindCharge = Baritone.settings().allowWindCharge.value && hasUsableWindCharge;
+        this.windChargeMaxClimbHeight = WindChargePhysics.clampClimbCap(Baritone.settings().windChargeMaxClimbHeight.value);
+        this.windChargeMaxGap = WindChargePhysics.clampGapCap(Baritone.settings().windChargeMaxGap.value);
+        this.windChargeActionPenalty = Math.max(0.0, Baritone.settings().windChargeActionPenalty.value);
         this.allowPlaceInFluidsSource = Baritone.settings().allowPlaceInFluidsSource.value;
         this.allowPlaceInFluidsFlow = Baritone.settings().allowPlaceInFluidsFlow.value;
         this.avoidUpdatingFallingBlocks = Baritone.settings().avoidUpdatingFallingBlocks.value;

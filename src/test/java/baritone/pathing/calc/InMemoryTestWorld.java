@@ -159,6 +159,11 @@ public final class InMemoryTestWorld {
                 true, mlgStrategy == MlgStrategy.WATER_BUCKET, true, 0, attributes.waterMovementEfficiency, attributes, mlgStrategy);
     }
 
+    public TestCalculationContext createWindChargeContext(boolean hasThrowaway, boolean hasWindCharge) {
+        return new TestCalculationContext(toBsi(), fakeToolSet(),
+                hasThrowaway, false, true, 0, 0.0f, PlayerAttributesSnapshot.DEFAULT, null, hasWindCharge);
+    }
+
     public TestCalculationContext createContext() {
         return createContext(true, true, true, 0, 0.0f);
     }
@@ -174,6 +179,10 @@ public final class InMemoryTestWorld {
 
         TestCalculationContext(BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeed, PlayerAttributesSnapshot attributes, MlgStrategy mlgStrategy) {
             super(null, true, null, null, bsi, toolSet, hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed, attributes, mlgStrategy);
+        }
+
+        TestCalculationContext(BlockStateInterface bsi, ToolSet toolSet, boolean hasThrowaway, boolean hasWaterBucket, boolean canSprint, int frostWalker, float waterSpeed, PlayerAttributesSnapshot attributes, MlgStrategy mlgStrategy, boolean hasUsableWindCharge) {
+            super(null, true, null, null, bsi, toolSet, hasThrowaway, hasWaterBucket, canSprint, frostWalker, waterSpeed, attributes, mlgStrategy, hasUsableWindCharge);
         }
     }
 }

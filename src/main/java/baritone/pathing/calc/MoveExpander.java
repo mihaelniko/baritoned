@@ -26,6 +26,7 @@ import baritone.pathing.movement.Moves;
 import baritone.pathing.movement.movements.MovementCrawl;
 import baritone.pathing.movement.movements.MovementParkour;
 import baritone.pathing.movement.movements.MovementSwim;
+import baritone.pathing.movement.movements.MovementWindCharge;
 import baritone.pathing.precompute.PrecomputedData;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.pathing.BetterWorldBorder;
@@ -148,6 +149,18 @@ public final class MoveExpander {
             (byte) Moves.PARKOUR_DIAGONAL_NORTHWEST.ordinal(),
             (byte) Moves.PARKOUR_DIAGONAL_SOUTHEAST.ordinal(),
             (byte) Moves.PARKOUR_DIAGONAL_SOUTHWEST.ordinal()
+    };
+    private static final byte[] ORD_WIND_CHARGE_ASCEND = {
+            (byte) Moves.WIND_CHARGE_ASCEND_NORTH.ordinal(),
+            (byte) Moves.WIND_CHARGE_ASCEND_SOUTH.ordinal(),
+            (byte) Moves.WIND_CHARGE_ASCEND_EAST.ordinal(),
+            (byte) Moves.WIND_CHARGE_ASCEND_WEST.ordinal()
+    };
+    private static final byte[] ORD_WIND_CHARGE_PARKOUR = {
+            (byte) Moves.WIND_CHARGE_PARKOUR_NORTH.ordinal(),
+            (byte) Moves.WIND_CHARGE_PARKOUR_SOUTH.ordinal(),
+            (byte) Moves.WIND_CHARGE_PARKOUR_EAST.ordinal(),
+            (byte) Moves.WIND_CHARGE_PARKOUR_WEST.ordinal()
     };
 
     private static final Direction[] PLACE_DIRS = Movement.HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP;
@@ -732,6 +745,47 @@ public final class MoveExpander {
                     MovementParkour.costDiagonal(context, x, y, z, xDiff, zDiff, pRes);
                     if (pRes.cost < COST_INF && worldBorder.entirelyContains(pRes.x, pRes.z)) {
                         consumer.accept(pRes.x, pRes.y, pRes.z, pRes.cost, ORD_PARKOUR_DIAGONAL[i], DIAG_DIR[i]);
+                    }
+                }
+            }
+        }
+
+        // 6. Wind-Charge Mobility (outer-gated once; zero overhead when allowWindCharge is false or empty)
+        if (context.canUseWindCharge) {
+            MutableMoveResult wRes = new MutableMoveResult();
+            // 6a. Vertical ledge climbs (2..windChargeMaxClimbHeight)
+            if (y + 2 <= context.maxY && y + 2 >= context.minY) {
+                for (int d = 0; d < 4; d++) {
+                    int xDiff = CARD_DX[d];
+                    int zDiff = CARD_DZ[d];
+                    int checkX = x + xDiff;
+                    int checkZ = z + zDiff;
+                    if (((checkX >> 4) != srcChunkX || (checkZ >> 4) != srcChunkZ) && !context.isLoaded(checkX, checkZ)) {
+                        continue;
+                    }
+                    movesConsidered++;
+                    wRes.reset();
+                    MovementWindCharge.costAscend(context, x, y, z, xDiff, zDiff, wRes);
+                    if (wRes.cost < COST_INF && worldBorder.entirelyContains(wRes.x, wRes.z)) {
+                        consumer.accept(wRes.x, wRes.y, wRes.z, wRes.cost, ORD_WIND_CHARGE_ASCEND[d], CARD_DIR[d]);
+                    }
+                }
+            }
+            // 6b. Long-gap parkour boosts (5..windChargeMaxGap)
+            if (yInRange && context.allowParkour && context.canSprint) {
+                for (int d = 0; d < 4; d++) {
+                    int xDiff = CARD_DX[d];
+                    int zDiff = CARD_DZ[d];
+                    int checkX = x + xDiff * 5;
+                    int checkZ = z + zDiff * 5;
+                    if (((checkX >> 4) != srcChunkX || (checkZ >> 4) != srcChunkZ) && !context.isLoaded(checkX, checkZ)) {
+                        continue;
+                    }
+                    movesConsidered++;
+                    wRes.reset();
+                    MovementWindCharge.costParkour(context, x, y, z, xDiff, zDiff, wRes);
+                    if (wRes.cost < COST_INF && worldBorder.entirelyContains(wRes.x, wRes.z)) {
+                        consumer.accept(wRes.x, wRes.y, wRes.z, wRes.cost, ORD_WIND_CHARGE_PARKOUR[d], CARD_DIR[d]);
                     }
                 }
             }

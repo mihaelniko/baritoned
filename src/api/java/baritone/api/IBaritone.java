@@ -127,6 +127,14 @@ public interface IBaritone {
     }
 
     /**
+     * @return The {@link IRideProcess} instance, or {@code null} if unavailable
+     * @see IRideProcess
+     */
+    default IRideProcess getRideProcess() {
+        return null;
+    }
+
+    /**
      * @return The {@link IWorldProvider} instance
      * @see IWorldProvider
      */

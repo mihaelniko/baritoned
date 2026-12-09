@@ -663,6 +663,118 @@ public enum Moves {
         public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
             MovementParkour.costDiagonal(context, x, y, z, -1, +1, result);
         }
+    },
+
+    WIND_CHARGE_ASCEND_NORTH(0, +2, -1, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costAscend(context, x, y, z, 0, -1, result);
+        }
+    },
+
+    WIND_CHARGE_ASCEND_SOUTH(0, +2, +1, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costAscend(context, x, y, z, 0, +1, result);
+        }
+    },
+
+    WIND_CHARGE_ASCEND_EAST(+1, +2, 0, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costAscend(context, x, y, z, +1, 0, result);
+        }
+    },
+
+    WIND_CHARGE_ASCEND_WEST(-1, +2, 0, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costAscend(context, x, y, z, -1, 0, result);
+        }
+    },
+
+    WIND_CHARGE_PARKOUR_NORTH(0, 0, -5, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costParkour(context, x, y, z, 0, -1, result);
+        }
+    },
+
+    WIND_CHARGE_PARKOUR_SOUTH(0, 0, +5, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costParkour(context, x, y, z, 0, +1, result);
+        }
+    },
+
+    WIND_CHARGE_PARKOUR_EAST(+5, 0, 0, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costParkour(context, x, y, z, +1, 0, result);
+        }
+    },
+
+    WIND_CHARGE_PARKOUR_WEST(-5, 0, 0, true, true) {
+        @Override
+        public Movement apply0(CalculationContext context, BetterBlockPos src) {
+            MutableMoveResult res = new MutableMoveResult();
+            apply(context, src.x, src.y, src.z, res);
+            return res.cost >= ActionCosts.COST_INF ? null : new MovementWindCharge(context.getBaritone(), src, new BetterBlockPos(res.x, res.y, res.z));
+        }
+
+        @Override
+        public void apply(CalculationContext context, int x, int y, int z, MutableMoveResult result) {
+            MovementWindCharge.costParkour(context, x, y, z, -1, 0, result);
+        }
     };
 
     public final boolean dynamicXZ;
@@ -719,6 +831,9 @@ public enum Moves {
             case PARKOUR_DESCEND_NORTH, PARKOUR_DESCEND_SOUTH, PARKOUR_DESCEND_EAST, PARKOUR_DESCEND_WEST,
                  PARKOUR_DIAGONAL_NORTHEAST, PARKOUR_DIAGONAL_NORTHWEST, PARKOUR_DIAGONAL_SOUTHEAST, PARKOUR_DIAGONAL_SOUTHWEST ->
                     MovementParkour.create(context.getBaritone(), src, dest);
+            case WIND_CHARGE_ASCEND_NORTH, WIND_CHARGE_ASCEND_SOUTH, WIND_CHARGE_ASCEND_EAST, WIND_CHARGE_ASCEND_WEST,
+                 WIND_CHARGE_PARKOUR_NORTH, WIND_CHARGE_PARKOUR_SOUTH, WIND_CHARGE_PARKOUR_EAST, WIND_CHARGE_PARKOUR_WEST ->
+                    new MovementWindCharge(context.getBaritone(), src, dest);
         };
     }
 
