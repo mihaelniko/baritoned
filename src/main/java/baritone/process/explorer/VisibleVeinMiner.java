@@ -23,8 +23,10 @@ import baritone.process.mine.OreVeinClusterer;
 import baritone.utils.BlockStateInterface;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
@@ -130,19 +132,9 @@ public final class VisibleVeinMiner {
                     BlockPos pos = new BlockPos(x, y, z);
                     allNearbyOres.add(pos);
 
-                    // Must be exposed to at least one adjacent air block
-                    if (!hasAdjacentAir(bsi, x, y, z)) {
-                        continue;
-                    }
-                    Vec3 center = new Vec3(x + 0.5, y + 0.5, z + 0.5);
-                    if (!HumanVision.isWithinFov(lookRot, eye, center, fovDeg, 80.0)) {
-                        continue;
-                    }
-                    int light = lightSampler != null ? lightSampler.maxLightAt(pos) : 15;
-                    if (!HumanVision.isLightSufficient(light, 0, hasNightVision, false, minLight)) {
-                        continue;
-                    }
-                    if (!HumanVision.hasLineOfSight(bsi, eye, center, pos)) {
+                    // Must have at least one exposed face (adjacent air or non-occluding block)
+                    // that is illuminated, inside the player's FOV, and has clear line-of-sight.
+                    if (!isAnyExposedFaceVisible(bsi, pos, eye, lookRot, fovDeg, minLight, hasNightVision, lightSampler)) {
                         continue;
                     }
                     if (vision.observeAndCheckReacted(key, currentTick, reactionDelayTicks)) {
@@ -164,12 +156,50 @@ public final class VisibleVeinMiner {
         return getActiveVein();
     }
 
-    private static boolean hasAdjacentAir(BlockStateInterface bsi, int x, int y, int z) {
-        return bsi.get0(x + 1, y, z).isAir()
-                || bsi.get0(x - 1, y, z).isAir()
-                || bsi.get0(x, y + 1, z).isAir()
-                || bsi.get0(x, y - 1, z).isAir()
-                || bsi.get0(x, y, z + 1).isAir()
-                || bsi.get0(x, y, z - 1).isAir();
+    private static boolean isAnyExposedFaceVisible(
+            BlockStateInterface bsi,
+            BlockPos pos,
+            Vec3 eye,
+            Rotation lookRot,
+            double fovDeg,
+            int minLight,
+            boolean hasNightVision,
+            LightSampler lightSampler
+    ) {
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        int selfLight = lightSampler != null ? lightSampler.maxLightAt(pos) : 15;
+        for (Direction dir : Direction.values()) {
+            int nx = x + dir.getStepX();
+            int ny = y + dir.getStepY();
+            int nz = z + dir.getStepZ();
+            BlockState adjState = bsi.get0(nx, ny, nz);
+            if (!adjState.isAir() && adjState.canOcclude()) {
+                continue;
+            }
+            // In Minecraft, opaque full blocks report brightness 0 at their own BlockPos,
+            // so evaluate light at the exposed adjacent air/non-occluding block too.
+            int light = lightSampler != null
+                    ? Math.max(selfLight, lightSampler.maxLightAt(new BlockPos(nx, ny, nz)))
+                    : 15;
+            if (!HumanVision.isLightSufficient(light, 0, hasNightVision, false, minLight)) {
+                continue;
+            }
+            // Test FOV and line-of-sight against the exposed face (just inside pos) so flush
+            // wall ores in 1-wide tunnels are not falsely occluded by neighboring wall stone.
+            Vec3 facePoint = new Vec3(
+                    x + 0.5 + dir.getStepX() * 0.49,
+                    y + 0.5 + dir.getStepY() * 0.49,
+                    z + 0.5 + dir.getStepZ() * 0.49
+            );
+            if (!HumanVision.isWithinFov(lookRot, eye, facePoint, fovDeg, 80.0)) {
+                continue;
+            }
+            if (HumanVision.hasLineOfSight(bsi, eye, facePoint, pos)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

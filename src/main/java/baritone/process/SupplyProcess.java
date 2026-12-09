@@ -81,12 +81,26 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         COLLECTING_SHULKER
     }
 
-    private static final BlockOptionalMetaLookup CONTAINER_LOOKUP = new BlockOptionalMetaLookup(
-            Blocks.CHEST, Blocks.TRAPPED_CHEST, Blocks.BARREL
-    );
-    private static final BlockOptionalMetaLookup ENDER_CHEST_LOOKUP = new BlockOptionalMetaLookup(
-            Blocks.ENDER_CHEST
-    );
+    private static volatile BlockOptionalMetaLookup containerLookup;
+    private static volatile BlockOptionalMetaLookup enderChestLookup;
+
+    private static BlockOptionalMetaLookup getContainerLookup() {
+        BlockOptionalMetaLookup lookup = containerLookup;
+        if (lookup == null) {
+            lookup = new BlockOptionalMetaLookup(Blocks.CHEST, Blocks.TRAPPED_CHEST, Blocks.BARREL);
+            containerLookup = lookup;
+        }
+        return lookup;
+    }
+
+    private static BlockOptionalMetaLookup getEnderChestLookup() {
+        BlockOptionalMetaLookup lookup = enderChestLookup;
+        if (lookup == null) {
+            lookup = new BlockOptionalMetaLookup(Blocks.ENDER_CHEST);
+            enderChestLookup = lookup;
+        }
+        return lookup;
+    }
 
     private final SupplyPlanner planner = new SupplyPlanner();
 
@@ -100,6 +114,7 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
     private boolean placedTemporaryShulker;
     private int ticksInState;
     private int transferCooldown;
+    private int openClickCooldown;
     private boolean needsSegmentCleanup;
 
     public SupplyProcess(Baritone baritone) {
@@ -218,6 +233,9 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         if (transferCooldown > 0) {
             transferCooldown--;
         }
+        if (openClickCooldown > 0) {
+            openClickCooldown--;
+        }
 
         switch (state) {
             case PLANNING:
@@ -247,8 +265,8 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         boolean allowEnder = Baritone.settings().supplyAllowEnderChest.value;
         int radiusChunks = Math.max(2, (Baritone.settings().supplySearchRadius.value + 15) >> 4);
 
-        List<BlockPos> worldContainers = scanContainers(CONTAINER_LOOKUP, radiusChunks);
-        List<BlockPos> enderChests = allowEnder ? scanContainers(ENDER_CHEST_LOOKUP, radiusChunks) : Collections.emptyList();
+        List<BlockPos> worldContainers = scanContainers(getContainerLookup(), radiusChunks);
+        List<BlockPos> enderChests = allowEnder ? scanContainers(getEnderChestLookup(), radiusChunks) : Collections.emptyList();
 
         if (mode == Mode.RESTOCK) {
             Optional<SupplyPlanner.RestockPlan> planOpt = planner.planRestock(
@@ -390,8 +408,9 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
             return new PathingCommand(new GoalGetToBlock(activeContainerPos), PathingCommandType.SET_GOAL_AND_PATH);
         }
         baritone.getLookBehavior().updateTarget(rot.get(), true);
-        if (ctx.isLookingAt(activeContainerPos)) {
+        if (ctx.isLookingAt(activeContainerPos) && openClickCooldown == 0) {
             baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
+            openClickCooldown = 10;
         }
         return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
     }
@@ -450,6 +469,10 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
 
         if (transferredOne) {
             transferCooldown = Math.max(1, Baritone.settings().ticksBetweenInventoryMoves.value);
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+        }
+        if (ticksInState < 3) {
+            // Wait for ClientboundContainerSetContentPacket to populate container slots
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
@@ -532,6 +555,7 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
     private void transition(State next) {
         this.state = next;
         this.ticksInState = 0;
+        this.openClickCooldown = 0;
     }
 
     private void finishAndCleanup(boolean cancelTempSegment) {

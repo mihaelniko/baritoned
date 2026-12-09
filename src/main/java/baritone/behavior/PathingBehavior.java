@@ -490,7 +490,10 @@ public final class PathingBehavior extends Behavior implements IPathingBehavior,
                             && result.getPath().isPresent()) {
                         IPath repairPath = result.getPath().get();
                         int rejoinIdx = rejoinGoal.getRejoinIndex(repairPath.getDest());
-                        Optional<SplicedPath> spliced = rejoinIdx > startIdx
+                        boolean isNoOpRepair = rejoinIdx > startIdx
+                                && rejoinIdx < execPath.positions().size()
+                                && repairPath.positions().equals(execPath.positions().subList(startIdx, rejoinIdx + 1));
+                        Optional<SplicedPath> spliced = (!isNoOpRepair && rejoinIdx > startIdx)
                                 ? SplicedPath.spliceRepair(execPath, startIdx, repairPath, rejoinIdx)
                                 : Optional.empty();
                         if (spliced.isPresent()) {

@@ -248,7 +248,7 @@ public class PathExecutor implements IPathExecutor, Helper {
             if (!sprintNextTick) {
                 ctx.player().setSprinting(false); // letting go of control doesn't make you stop sprinting actually
             }
-            if (flight == null && tickStuckWatchdog(movementStatus, bpChangedThisTick, ctx.player().position(), movement.getDest(), Baritone.settings().stuckWatchdogTicks.value)) {
+            if (flight == null && ctx.player().isAlive() && tickStuckWatchdog(movementStatus, bpChangedThisTick, ctx.player().position(), movement.getDest(), Baritone.settings().stuckWatchdogTicks.value)) {
                 if (canCancel) {
                     handleObstacleOrCancel(pathPosition, "Stuck watchdog triggered after " + ticksStuckRunning + " running ticks");
                 } else {

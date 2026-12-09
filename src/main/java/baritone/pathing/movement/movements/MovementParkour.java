@@ -50,6 +50,8 @@ public class MovementParkour extends Movement {
     private final int xStep;
     private final int zStep;
     private final double euclidDist;
+    private boolean runwayBackedUp;
+    private int runwayBackupTicks;
 
     private MovementParkour(IBaritone baritone, BetterBlockPos src, int dist, Direction dir, boolean ascend) {
         super(baritone, src, src.relative(dir, dist).above(ascend ? 1 : 0), EMPTY, src.relative(dir, dist).below(ascend ? 0 : 1));
@@ -609,20 +611,24 @@ public class MovementParkour extends Movement {
             state.setInput(Input.SNEAK, true);
         }
 
-        // Runway momentum check: if starting a long jump from standstill near front edge of src, back up briefly
-        if (ctx.playerFeet().equals(src) && ctx.player().onGround() && (euclidDist >= 3.5 || (diagonal && ascend))) {
+        // Runway momentum check: if starting a long jump from standstill near front edge of src, back up briefly once
+        if (!runwayBackedUp && ctx.playerFeet().equals(src) && ctx.player().onGround() && (euclidDist >= 3.5 || (diagonal && ascend))) {
             double vx = ctx.player().getDeltaMovement().x;
             double vz = ctx.player().getDeltaMovement().z;
             double horizSpeed = Math.hypot(vx, vz);
             double relX = ctx.player().position().x - (src.x + 0.5);
             double relZ = ctx.player().position().z - (src.z + 0.5);
             double forwardProj = (relX * xStep + relZ * zStep) / Math.hypot(xStep, zStep);
-            if (horizSpeed < 0.12 && forwardProj > -0.15) {
+            if (horizSpeed < 0.12 && forwardProj > -0.2 && runwayBackupTicks < 8) {
+                runwayBackupTicks++;
                 MovementHelper.moveTowards(ctx, state, dest);
                 state.setInput(Input.MOVE_FORWARD, false);
                 state.setInput(Input.MOVE_BACK, true);
                 state.setInput(Input.SPRINT, false);
                 return state;
+            }
+            if (forwardProj <= -0.2 || runwayBackupTicks >= 8 || horizSpeed >= 0.12) {
+                runwayBackedUp = true;
             }
         }
 

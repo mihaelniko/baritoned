@@ -141,12 +141,16 @@ public interface IRenderer {
                 stagedVertexBuffer.upload();
                 int count = draws.size();
                 StagedVertexBuffer.ExecuteInfo[] infos = new StagedVertexBuffer.ExecuteInfo[count];
+                net.minecraft.client.renderer.rendertype.PreparedRenderType[] prepared =
+                        new net.minecraft.client.renderer.rendertype.PreparedRenderType[count];
                 boolean anyNonEmpty = false;
-                // Resolve ExecuteInfo (including sequential index buffer requests) BEFORE opening the RenderPass
+                // Resolve ExecuteInfo and prepare textures/pipelines BEFORE opening the RenderPass
+                // (renderpearl forbids uploading textures while a RenderPass is active).
                 for (int i = 0; i < count; i++) {
                     StagedVertexBuffer.ExecuteInfo info = stagedVertexBuffer.getExecuteInfo(draws.get(i).draw);
                     if (info != null) {
                         infos[i] = info;
+                        prepared[i] = draws.get(i).renderType.prepare();
                         anyNonEmpty = true;
                     }
                 }
@@ -161,7 +165,7 @@ public interface IRenderer {
                     ) {
                         for (int i = 0; i < count; i++) {
                             if (infos[i] != null) {
-                                draws.get(i).renderType.prepare().drawFromBuffer(infos[i], renderPass);
+                                prepared[i].drawFromBuffer(infos[i], renderPass);
                             }
                         }
                     }

@@ -139,10 +139,10 @@ public final class WaypointRenderer {
             BetterBlockPos pos = wp.getLocation();
             // Base block outline
             IRenderer.emitAABB(buf, stack, new AABB(pos), 0.01, lineWidth);
-            // Vertical beacon spire
-            double cx = pos.x + 0.5;
-            double cz = pos.z + 0.5;
-            double baseY = pos.y + 1.0;
+            // Vertical beacon spire (camera-relative coordinates)
+            double cx = pos.x + 0.5 - IRenderer.renderManager.renderPosX();
+            double cz = pos.z + 0.5 - IRenderer.renderManager.renderPosZ();
+            double baseY = pos.y + 1.0 - IRenderer.renderManager.renderPosY();
             double topY = baseY + SPIRE_HEIGHT;
             IRenderer.emitLine(buf, stack, cx, baseY, cz, cx, topY, cz, lineWidth);
             // Crown diamond at spire top

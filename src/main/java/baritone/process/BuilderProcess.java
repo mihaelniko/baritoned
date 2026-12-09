@@ -81,7 +81,8 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                     RotatedPillarBlock.AXIS, HorizontalDirectionalBlock.FACING,
                     StairBlock.FACING, StairBlock.HALF, StairBlock.SHAPE,
                     PipeBlock.NORTH, PipeBlock.EAST, PipeBlock.SOUTH, PipeBlock.WEST, PipeBlock.UP,
-                    TrapDoorBlock.OPEN, TrapDoorBlock.HALF
+                    TrapDoorBlock.OPEN, TrapDoorBlock.HALF,
+                    RailBlock.SHAPE, PoweredRailBlock.SHAPE, DetectorRailBlock.SHAPE
             );
 
     private HashSet<BetterBlockPos> incorrectPositions;
@@ -615,7 +616,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             outer:
             for (BlockState desired : desirableOnHotbar) {
                 for (int i = 0; i < 9; i++) {
-                    if (valid(approxPlaceable.get(i), desired, true)) {
+                    if (hasMatchingBlock(approxPlaceable.get(i), desired)) {
                         usefulSlots.add(i);
                         continue outer;
                     }
@@ -626,7 +627,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             outer:
             for (int i = 9; i < 36; i++) {
                 for (BlockState desired : noValidHotbarOption) {
-                    if (valid(approxPlaceable.get(i), desired, true)) {
+                    if (hasMatchingBlock(approxPlaceable.get(i), desired)) {
                         if (!baritone.getInventoryBehavior().attemptToPutOnHotbar(i, usefulSlots::contains)) {
                             // awaiting inventory move, so pause
                             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
@@ -964,9 +965,18 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         }
         boolean allowSameLevel = !(ctx.world().getBlockState(pos.above()).getBlock() instanceof AirBlock);
         BlockState current = ctx.world().getBlockState(pos);
+        BlockState desired = bcc.getSchematic(pos.getX(), pos.getY(), pos.getZ(), current);
         for (Direction facing : Movement.HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP) {
             //noinspection ConstantConditions
-            if (MovementHelper.canPlaceAgainst(ctx, pos.relative(facing)) && placementPlausible(pos, bcc.getSchematic(pos.getX(), pos.getY(), pos.getZ(), current))) {
+            if (MovementHelper.canPlaceAgainst(ctx, pos.relative(facing)) && placementPlausible(pos, desired)) {
+                if (!Baritone.settings().buildIgnoreDirection.value && desired != null && desired.getBlock() instanceof BaseRailBlock railBlock) {
+                    net.minecraft.world.level.block.state.properties.RailShape shape = desired.getValue(railBlock.getShapeProperty());
+                    if (shape == net.minecraft.world.level.block.state.properties.RailShape.NORTH_SOUTH
+                            || shape == net.minecraft.world.level.block.state.properties.RailShape.EAST_WEST) {
+                        boolean needNS = shape == net.minecraft.world.level.block.state.properties.RailShape.NORTH_SOUTH;
+                        return new GoalAdjacentRail(pos, pos.relative(facing), allowSameLevel, needNS);
+                    }
+                }
                 return new GoalAdjacent(pos, pos.relative(facing), allowSameLevel);
             }
         }
@@ -1060,6 +1070,37 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                     SettingsUtil.maybeCensor(y),
                     SettingsUtil.maybeCensor(z)
             );
+        }
+    }
+
+    public static class GoalAdjacentRail extends GoalAdjacent {
+
+        private final boolean needNS;
+
+        public GoalAdjacentRail(BlockPos pos, BlockPos no, boolean allowSameLevel, boolean needNS) {
+            super(pos, no, allowSameLevel);
+            this.needNS = needNS;
+        }
+
+        @Override
+        public boolean isInGoal(int x, int y, int z) {
+            if (!super.isInGoal(x, y, z)) {
+                return false;
+            }
+            return needNS ? (x == this.x && z != this.z) : (z == this.z && x != this.x);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!super.equals(o)) {
+                return false;
+            }
+            return needNS == ((GoalAdjacentRail) o).needNS;
+        }
+
+        @Override
+        public int hashCode() {
+            return super.hashCode() * 31 + (needNS ? 1231 : 1237);
         }
     }
 
@@ -1182,9 +1223,17 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         return true;
     }
 
+    private static boolean hasMatchingBlock(BlockState inventoryState, BlockState desired) {
+        if (sameBlockstate(inventoryState, desired)) {
+            return true;
+        }
+        return !(inventoryState.getBlock() instanceof AirBlock)
+                && inventoryState.getBlock() == desired.getBlock();
+    }
+
     private static boolean containsBlockState(Collection<BlockState> states, BlockState state) {
         for (BlockState testee : states) {
-            if (sameBlockstate(testee, state)) {
+            if (hasMatchingBlock(testee, state)) {
                 return true;
             }
         }

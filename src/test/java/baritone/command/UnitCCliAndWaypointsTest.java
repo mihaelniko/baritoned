@@ -232,6 +232,28 @@ public class UnitCCliAndWaypointsTest {
         assertEquals(Color.CYAN, WaypointRenderer.colorForTag(IWaypoint.Tag.HOME));
     }
 
+    @Test
+    public void macroSetPreservesChainedOperatorsWithoutPrematureSplitting() {
+        CommandManager cm = new CommandManager(null);
+        List<String> executed = new ArrayList<>();
+        cm.getRegistry().register(new TestCommand("macro", (label, args) -> {
+            String sub = args.getString();
+            assertEquals("set", sub);
+            String name = args.getString();
+            String body = args.rawRest();
+            cm.getMacroManager().setMacro(name, body);
+        }));
+        cm.getRegistry().register(new TestCommand("step1", (label, args) -> executed.add("step1:" + args.getString())));
+        cm.getRegistry().register(new TestCommand("step2", (label, args) -> executed.add("step2:" + args.getString())));
+
+        assertTrue(cm.execute("macro set combo step1 \"$1\" && step2 $2"));
+        assertTrue("macro set must not execute chained second segment immediately", executed.isEmpty());
+        assertEquals("step1 \"$1\" && step2 $2", cm.getMacroManager().getMacro("combo"));
+
+        assertTrue(cm.execute("combo \"hello world\" 42"));
+        assertEquals(Arrays.asList("step1:hello world", "step2:42"), executed);
+    }
+
     @FunctionalInterface
     private interface TestAction {
         void run(String label, IArgConsumer args) throws CommandException;

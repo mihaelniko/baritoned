@@ -256,4 +256,27 @@ public class UnitDHumanAndRexploreTest {
         assertTrue("Expected visible cave overhang to be detected", caveMouth.isPresent());
         assertTrue(caveMouth.get().getX() >= 8);
     }
+
+    @Test
+    public void visibleVeinMinerSpotsFlushWallOreInOneWideTunnelWithRealisticSolidZeroLight() {
+        InMemoryTestWorld narrow = new InMemoryTestWorld(Blocks.STONE.defaultBlockState());
+        for (int x = 0; x <= 8; x++) {
+            narrow.set(x, 20, 0, Blocks.AIR.defaultBlockState());
+            narrow.set(x, 21, 0, Blocks.AIR.defaultBlockState());
+        }
+        // Flush wall diamond ore on north wall (z=-1), plus hidden buried ore at z=3
+        BlockPos wallOre = new BlockPos(5, 21, -1);
+        BlockPos buriedOre = new BlockPos(3, 21, 3);
+        narrow.set(wallOre.getX(), wallOre.getY(), wallOre.getZ(), Blocks.DIAMOND_ORE.defaultBlockState());
+        narrow.set(buriedOre.getX(), buriedOre.getY(), buriedOre.getZ(), Blocks.DIAMOND_ORE.defaultBlockState());
+
+        // Realistic Minecraft lighting: solid blocks report 0 brightness; exposed air hallway has torch light 12
+        VisibleVeinMiner.LightSampler realisticLight = pos -> narrow.toBsi().get0(pos).isAir() ? 12 : 0;
+
+        VisibleVeinMiner miner = new VisibleVeinMiner();
+        Rotation lookEast = new Rotation(-90.0f, 0.0f);
+        assertTrue(miner.updateSpottedVein(narrow.toBsi(), new BlockPos(0, 20, 0), lookEast, 1L, 10, 110.0, 2, false, 4, realisticLight).isEmpty());
+        List<BlockPos> spotted = miner.updateSpottedVein(narrow.toBsi(), new BlockPos(0, 20, 0), lookEast, 6L, 10, 110.0, 2, false, 4, realisticLight);
+        assertEquals(Collections.singletonList(wallOre), spotted);
+    }
 }

@@ -96,6 +96,9 @@ public class CommandManager implements ICommandManager {
         if (string == null || string.trim().isEmpty()) {
             return false;
         }
+        if (isMacroDefinitionCommand(string)) {
+            return this.executeSingle(expand(string));
+        }
         List<CommandTokenizer.ChainSegment> chain = CommandTokenizer.splitChain(string);
         if (chain.size() <= 1) {
             return this.execute(expand(string));
@@ -115,6 +118,24 @@ public class CommandManager implements ICommandManager {
             }
         }
         return anyExecuted;
+    }
+
+    /**
+     * Prevents {@code macro set <name> <cmd1> && <cmd2>} (and its aliases {@code macros}/{@code alias}
+     * with {@code set}/{@code add}) from having its macro body split at top-level {@code ;}/{@code &&}
+     * before {@code MacroCommand} stores it.
+     */
+    private static boolean isMacroDefinitionCommand(String raw) {
+        String trimmed = stripLeadingWhitespace(raw);
+        String[] parts = trimmed.split("\\s+", 3);
+        if (parts.length < 3) {
+            return false;
+        }
+        String cmd = parts[0].toLowerCase(Locale.US);
+        String sub = parts[1].toLowerCase(Locale.US);
+        boolean isMacroCmd = "macro".equals(cmd) || "macros".equals(cmd) || "alias".equals(cmd);
+        boolean isSetSub = "set".equals(sub) || "add".equals(sub);
+        return isMacroCmd && isSetSub;
     }
 
     @Override

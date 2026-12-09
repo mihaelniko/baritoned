@@ -57,6 +57,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     private final SlewRateController slewController;
     private final HumanGlanceController glanceController;
     private Rotation resolvedTickRotation;
+    private Rotation lastSlewedRotation;
     private long lookTickCounter;
 
     private final Deque<Float> smoothYawBuffer;
@@ -90,7 +91,22 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         if (this.target == null || this.target.urgent) {
             return true;
         }
-        return isWithinTolerance(ctx.playerRotations(), this.target.rotation, toleranceDeg);
+        Rotation current = currentAimRotation();
+        return isWithinTolerance(current, this.target.rotation, toleranceDeg);
+    }
+
+    private Rotation currentAimRotation() {
+        if (this.target != null && this.target.mode == Target.Mode.SERVER) {
+            if (this.lastSlewedRotation != null) {
+                return this.lastSlewedRotation;
+            }
+            if (this.serverRotation != null) {
+                return this.serverRotation;
+            }
+        } else if (this.lastSlewedRotation != null && Baritone.settings().slewRateAiming.value) {
+            return this.lastSlewedRotation;
+        }
+        return ctx.playerRotations();
     }
 
     /**
@@ -120,8 +136,9 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         if (settings.slewRateAiming.value) {
             if (this.target.urgent && settings.slewUrgentBypass.value) {
                 this.slewController.reset();
+                this.lastSlewedRotation = desired;
             } else {
-                Rotation current = ctx.playerRotations();
+                Rotation current = currentAimRotation();
                 desired = this.slewController.step(
                         current,
                         desired,
@@ -129,9 +146,11 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                         settings.slewMaxPitchDegPerTick.value,
                         settings.slewMaxAccelDegPerTickSq.value
                 );
+                this.lastSlewedRotation = desired;
             }
         } else {
             this.slewController.reset();
+            this.lastSlewedRotation = null;
         }
         this.resolvedTickRotation = this.processor.peekRotation(desired);
         return this.resolvedTickRotation;
@@ -156,6 +175,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         if (this.target == null) {
             if (event.getState() == EventState.POST) {
                 this.slewController.reset();
+                this.lastSlewedRotation = null;
                 this.smoothYawBuffer.clear();
                 this.smoothPitchBuffer.clear();
                 this.resolvedTickRotation = null;
@@ -227,6 +247,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         this.serverRotation = null;
         this.target = null;
         this.resolvedTickRotation = null;
+        this.lastSlewedRotation = null;
         this.slewController.reset();
         this.glanceController.reset();
         this.smoothYawBuffer.clear();

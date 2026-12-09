@@ -23,6 +23,7 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalGetToBlock;
+import baritone.api.pathing.movement.ActionCosts;
 import baritone.api.process.IFarmProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
@@ -32,10 +33,12 @@ import baritone.api.utils.RayTraceUtils;
 import baritone.api.utils.Rotation;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.input.Input;
+import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
 import baritone.process.farm.FarmCropHelper;
 import baritone.process.supply.SupplyPlanner;
 import baritone.utils.BaritoneProcessHelper;
+import baritone.utils.PathingCommandContext;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
@@ -294,6 +297,34 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
                 knownFarmland.add(pos.asLong());
                 if (airAbove) {
                     openFarmland.add(pos);
+                }
+                // Detect pre-existing trampled dirt inside an existing farmland plot
+                if (Baritone.settings().farmAutoHoe.value && replantCrops) {
+                    for (Direction dir : Direction.Plane.HORIZONTAL) {
+                        BlockPos adj = pos.relative(dir);
+                        long adjKey = adj.asLong();
+                        if (knownFarmland.contains(adjKey) || !inBounds(adj, selection) || unreachableBlacklist.contains(adjKey)) {
+                            continue;
+                        }
+                        Block adjBlock = ctx.world().getBlockState(adj).getBlock();
+                        if (!FarmCropHelper.isTillableSoil(adjBlock)
+                                || !(ctx.world().getBlockState(adj.above()).getBlock() instanceof AirBlock)) {
+                            continue;
+                        }
+                        int farmlandNeighbors = 0;
+                        boolean hasWaterNeighbor = false;
+                        for (Direction d2 : Direction.Plane.HORIZONTAL) {
+                            Block nb = ctx.world().getBlockState(adj.relative(d2)).getBlock();
+                            if (nb == Blocks.FARMLAND) {
+                                farmlandNeighbors++;
+                            } else if (nb == Blocks.WATER) {
+                                hasWaterNeighbor = true;
+                            }
+                        }
+                        if (farmlandNeighbors >= 2 || (farmlandNeighbors >= 1 && hasWaterNeighbor && adjBlock == Blocks.DIRT)) {
+                            knownFarmland.add(adjKey);
+                        }
+                    }
                 }
                 continue;
             }
@@ -622,7 +653,30 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             onLostControl();
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
-        return new PathingCommand(new GoalComposite(goalz.toArray(new Goal[0])), PathingCommandType.SET_GOAL_AND_PATH);
+        return new PathingCommandContext(
+                new GoalComposite(goalz.toArray(new Goal[0])),
+                PathingCommandType.SET_GOAL_AND_PATH,
+                new FarmCalculationContext(baritone)
+        );
+    }
+
+    /**
+     * CalculationContext that forbids pathfinding from breaking perennial right-click-harvest
+     * crops (sweet berry bushes, glow berry cave vines) while navigating a farm.
+     */
+    private static final class FarmCalculationContext extends CalculationContext {
+        FarmCalculationContext(Baritone baritone) {
+            super(baritone, true);
+        }
+
+        @Override
+        public double breakCostMultiplierAt(int x, int y, int z, BlockState current) {
+            Block b = current.getBlock();
+            if (b == Blocks.SWEET_BERRY_BUSH || b == Blocks.CAVE_VINES || b == Blocks.CAVE_VINES_PLANT) {
+                return ActionCosts.COST_INF;
+            }
+            return super.breakCostMultiplierAt(x, y, z, current);
+        }
     }
 
     @Override

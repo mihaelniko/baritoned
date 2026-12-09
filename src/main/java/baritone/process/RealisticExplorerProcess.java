@@ -26,6 +26,10 @@ import baritone.api.process.IRealisticExplorerProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.Rotation;
+import baritone.api.utils.RotationUtils;
+import baritone.api.utils.input.Input;
+import baritone.pathing.movement.MovementHelper;
 import baritone.process.explorer.BranchMinePlanner;
 import baritone.process.explorer.CaveFrontierTracker;
 import baritone.process.explorer.NaturalTerrainCalculationContext;
@@ -127,12 +131,42 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
                     )
             );
             if (!vein.isEmpty()) {
+                // If any spotted ore block is directly reachable right now, mine it cleanly in place
+                // without unnecessarily excavating adjacent wall/floor stone.
+                if (isSafeToCancel) {
+                    double reach = ctx.playerController().getBlockReachDistance();
+                    BlockPos nearestReachable = null;
+                    Rotation nearestRot = null;
+                    double bestDist = Double.POSITIVE_INFINITY;
+                    for (BlockPos orePos : vein) {
+                        double d = feet.distSqr(orePos);
+                        if (d > (reach + 1.0) * (reach + 1.0) || d >= bestDist) {
+                            continue;
+                        }
+                        Optional<Rotation> rot = RotationUtils.reachable(ctx, orePos, reach);
+                        if (rot.isPresent()) {
+                            bestDist = d;
+                            nearestReachable = orePos;
+                            nearestRot = rot.get();
+                        }
+                    }
+                    if (nearestReachable != null) {
+                        baritone.getInputOverrideHandler().clearAllKeys();
+                        baritone.getLookBehavior().updateTarget(nearestRot, true);
+                        MovementHelper.switchToBestToolFor(ctx, ctx.world().getBlockState(nearestReachable));
+                        if (ctx.isLookingAt(nearestReachable)) {
+                            baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, true);
+                        }
+                        statusText = "Realistic Explorer (mining spotted vein: " + vein.size() + " blocks)";
+                        return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+                    }
+                }
                 Goal[] oreGoals = vein.stream().map(GoalTwoBlocks::new).toArray(Goal[]::new);
                 Goal goal = oreGoals.length == 1 ? oreGoals[0] : new GoalComposite(oreGoals);
                 statusText = "Realistic Explorer (mining spotted vein: " + vein.size() + " blocks)";
                 return new PathingCommandContext(
                         goal,
-                        PathingCommandType.REVALIDATE_GOAL_AND_PATH,
+                        PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH,
                         new NaturalTerrainCalculationContext(baritone, false, VisibleVeinMiner.VALUABLE_ORES)
                 );
             }

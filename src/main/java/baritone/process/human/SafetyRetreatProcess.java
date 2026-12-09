@@ -24,6 +24,7 @@ import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
 import baritone.behavior.human.HumanVision;
 import baritone.utils.BaritoneProcessHelper;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
@@ -49,6 +50,7 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
     public static final double PRIORITY = -0.1;
     private static final double IMMEDIATE_AWARENESS_DIST = 4.5;
     private static final double SAFE_RECOVERY_DIST = 14.0;
+    private static final long THREAT_MEMORY_TICKS = 160L;
 
     public static final class ThreatSample {
         public final BlockPos pos;
@@ -63,12 +65,14 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
     }
 
     private final HumanVision vision = new HumanVision();
+    private final Long2LongOpenHashMap rememberedThreats = new Long2LongOpenHashMap();
     private boolean retreating;
     private int retreatTicks;
     private boolean needsSegmentCleanup;
 
     public SafetyRetreatProcess(Baritone baritone) {
         super(baritone);
+        rememberedThreats.defaultReturnValue(Long.MIN_VALUE);
     }
 
     /**
@@ -211,29 +215,42 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
                 continue;
             }
             boolean immediate = distSq <= IMMEDIATE_AWARENESS_DIST * IMMEDIATE_AWARENESS_DIST || recentlyHurt;
+            long rememberedAt = rememberedThreats.get(entity.getId());
+            boolean remembered = rememberedAt != Long.MIN_VALUE && (now - rememberedAt) <= THREAT_MEMORY_TICKS;
             if (!immediate) {
+                boolean seenNow = false;
                 BlockPos ePos = entity.blockPosition();
                 int blockLight = ctx.world().getBrightness(LightLayer.BLOCK, ePos);
                 int skyLight = ctx.world().getBrightness(LightLayer.SKY, ePos);
-                if (!HumanVision.isLightSufficient(blockLight, skyLight, hasNightVision, false, minLight)) {
+                if (HumanVision.isLightSufficient(blockLight, skyLight, hasNightVision, false, minLight)) {
+                    Vec3 center = entity.getBoundingBox().getCenter();
+                    if (HumanVision.isWithinFov(ctx.playerRotations(), eye, center, fov, 75.0)
+                            && HumanVision.hasLineOfSight(ctx.world(), ctx.player(), eye, center, null)
+                            && vision.observeAndCheckReacted(entity.getId(), now, reactionDelay)) {
+                        seenNow = true;
+                    }
+                }
+                if (seenNow) {
+                    rememberedThreats.put(entity.getId(), now);
+                } else if (!remembered) {
                     continue;
                 }
-                Vec3 center = entity.getBoundingBox().getCenter();
-                if (!HumanVision.isWithinFov(ctx.playerRotations(), eye, center, fov, 75.0)) {
-                    continue;
-                }
-                if (!HumanVision.hasLineOfSight(ctx.world(), ctx.player(), eye, center, null)) {
-                    continue;
-                }
-                if (!vision.observeAndCheckReacted(entity.getId(), now, reactionDelay)) {
-                    continue;
-                }
+            } else {
+                rememberedThreats.put(entity.getId(), now);
             }
             double weight = (entity instanceof Creeper) ? 2.5 : 1.0;
             result.add(new ThreatSample(entity.blockPosition(), distSq, weight));
         }
         vision.pruneStale(now, 80L);
+        pruneRememberedThreats(now);
         return result;
+    }
+
+    private void pruneRememberedThreats(long now) {
+        if (rememberedThreats.isEmpty()) {
+            return;
+        }
+        rememberedThreats.long2LongEntrySet().removeIf(e -> (now - e.getLongValue()) > THREAT_MEMORY_TICKS);
     }
 
     private static boolean isHostileThreat(Entity entity) {
@@ -258,6 +275,7 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
         retreatTicks = 0;
         needsSegmentCleanup = false;
         vision.clear();
+        rememberedThreats.clear();
     }
 
     @Override
