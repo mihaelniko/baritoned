@@ -246,4 +246,72 @@ public class UnitCCombatTacticsAndProcessTest {
         assertFalse("Unshielded point-blank exploding Creeper MUST still trigger SafetyRetreat",
                 SafetyRetreatProcess.shouldYieldToCombatDefense(true, 20.0f, 8.0f, false, true));
     }
+
+    @Test
+    public void miningLoopResumesIntactAfterTemporaryCombatDefensePreemption() {
+        CombatProcess combat = new CombatProcess(null);
+        combat.setDefenseEnabled(true);
+
+        // Stub primary worker representing an active #mine diamond_ore loop
+        final int[] mineTicks = {0};
+        final int[] mineLostControl = {0};
+        IBaritoneProcess fakeMine = new IBaritoneProcess() {
+            @Override public boolean isActive() { return true; }
+            @Override public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
+                mineTicks[0]++;
+                return new PathingCommand(null, PathingCommandType.SET_GOAL_AND_PATH);
+            }
+            @Override public boolean isTemporary() { return false; }
+            @Override public void onLostControl() { mineLostControl[0]++; }
+            @Override public String displayName0() { return "FakeMine"; }
+        };
+
+        List<IBaritoneProcess> all = Arrays.asList(fakeMine, combat);
+
+        // Helper reproducing PathingControlManager.executeProcesses() dispatch semantics
+        java.util.function.Supplier<IBaritoneProcess> stepControlManager = () -> {
+            List<IBaritoneProcess> active = new ArrayList<>();
+            for (IBaritoneProcess p : all) {
+                if (p.isActive()) {
+                    active.add(p);
+                }
+            }
+            active.sort(Comparator.comparingDouble(IBaritoneProcess::priority).reversed());
+            Iterator<IBaritoneProcess> it = active.iterator();
+            while (it.hasNext()) {
+                IBaritoneProcess proc = it.next();
+                PathingCommand cmd = (proc == combat && combat.isEngaged())
+                        ? new PathingCommand(null, PathingCommandType.REVALIDATE_GOAL_AND_PATH)
+                        : proc.onTick(false, true);
+                if (cmd != null && cmd.commandType != PathingCommandType.DEFER) {
+                    if (!proc.isTemporary()) {
+                        it.forEachRemaining(IBaritoneProcess::onLostControl);
+                    }
+                    return proc;
+                }
+            }
+            return null;
+        };
+
+        // Phase 1: Mining runs normally when no threats exist
+        assertSame(fakeMine, stepControlManager.get());
+        assertEquals(1, mineTicks[0]);
+        assertEquals(0, mineLostControl[0]);
+
+        // Phase 2: Threat appears -> CombatProcess DEFEND preempts temporarily at -0.15
+        combat.simulateEngagementForTest(CombatMode.DEFEND, new BlockPos(50, -58, 50), true);
+        assertSame(combat, stepControlManager.get());
+        assertEquals("MineProcess MUST NOT receive onLostControl() during combat", 0, mineLostControl[0]);
+        assertEquals(1, mineTicks[0]);
+
+        // Phase 3: Threat defeated -> CombatProcess emits 1 temporary cleanup tick
+        combat.completeEngagementForTest();
+        assertSame(combat, stepControlManager.get());
+        assertEquals("MineProcess MUST NOT receive onLostControl() during combat cleanup", 0, mineLostControl[0]);
+
+        // Phase 4: Next tick -> MineProcess resumes automatically with zero state loss!
+        assertSame(fakeMine, stepControlManager.get());
+        assertEquals(2, mineTicks[0]);
+        assertEquals(0, mineLostControl[0]);
+    }
 }

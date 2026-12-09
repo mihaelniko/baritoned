@@ -74,7 +74,9 @@ public final class DefaultCommands {
                 new HumanCommand(baritone),
                 new RexploreCommand(baritone),
                 new CraftCommand(baritone),
-                new SmeltCommand(baritone)
+                new SmeltCommand(baritone),
+                new CombatCommand(baritone),
+                new FightCommand(baritone)
         ));
         ExecutionControlCommands prc = new ExecutionControlCommands(baritone);
         commands.add(prc.pauseCommand);
