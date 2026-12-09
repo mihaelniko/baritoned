@@ -28,6 +28,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.item.crafting.display.RecipeDisplayId;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.BlockHitResult;
@@ -70,6 +71,16 @@ public final class BaritonePlayerController implements IPlayerController {
     @Override
     public void windowClick(int windowId, int slotId, int mouseButton, ContainerInput type, Player player) {
         mc.gameMode.handleContainerInput(windowId, slotId, mouseButton, type, player);
+    }
+
+    @Override
+    public void clickMenuButton(int windowId, int buttonId) {
+        mc.gameMode.handleInventoryButtonClick(windowId, buttonId);
+    }
+
+    @Override
+    public void placeRecipe(int windowId, RecipeDisplayId recipeId, boolean shiftDown) {
+        mc.gameMode.handlePlaceRecipe(windowId, recipeId, shiftDown);
     }
 
     @Override

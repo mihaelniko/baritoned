@@ -25,6 +25,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.item.crafting.display.RecipeDisplayId;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.BlockHitResult;
@@ -44,6 +45,27 @@ public interface IPlayerController {
     void resetBlockRemoving();
 
     void windowClick(int windowId, int slotId, int mouseButton, ContainerInput type, Player player);
+
+    /**
+     * Clicks a server-side menu button in an open container screen (for example, selecting a
+     * stonecutter recipe entry in {@code StonecutterMenu}).
+     *
+     * @param windowId The open container window ID
+     * @param buttonId The button index to click
+     */
+    default void clickMenuButton(int windowId, int buttonId) {
+    }
+
+    /**
+     * Requests server-side recipe-book auto-placement for an unlocked recipe in the open crafting
+     * or furnace container.
+     *
+     * @param windowId  The open container window ID
+     * @param recipeId  The live {@link RecipeDisplayId} from the client recipe book
+     * @param shiftDown {@code true} to place as many batches as possible (shift-click semantics)
+     */
+    default void placeRecipe(int windowId, RecipeDisplayId recipeId, boolean shiftDown) {
+    }
 
     GameType getGameType();
 
