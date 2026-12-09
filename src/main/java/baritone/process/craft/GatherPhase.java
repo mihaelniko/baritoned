@@ -19,8 +19,8 @@ package baritone.process.craft;
 
 import baritone.Baritone;
 import baritone.api.pathing.goals.Goal;
-import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
+import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalTwoBlocks;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
@@ -36,6 +36,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -88,6 +89,13 @@ public final class GatherPhase {
 
     private final List<BlockPos> knownTargets = new ArrayList<>();
     private final LongOpenHashSet blacklist = new LongOpenHashSet();
+    private final LongOpenHashSet directMineSkip = new LongOpenHashSet();
+    private final Set<Integer> unreachableDropIds = new HashSet<>();
+    private int currentDropEntityId = -1;
+    private BlockPos currentDirectTarget;
+    private int directTargetTicks;
+    private int directLookMissTicks;
+    private int toolSwapCooldown;
 
     /**
      * Resolves effective auto-gather gating: an explicit command flag ({@code --gather} /
@@ -110,6 +118,13 @@ public final class GatherPhase {
         this.ticksSinceScan = RESCAN_INTERVAL_TICKS;
         this.knownTargets.clear();
         this.blacklist.clear();
+        this.directMineSkip.clear();
+        this.unreachableDropIds.clear();
+        this.currentDropEntityId = -1;
+        this.currentDirectTarget = null;
+        this.directTargetTicks = 0;
+        this.directLookMissTicks = 0;
+        this.toolSwapCooldown = 0;
     }
 
     public void reset() {
@@ -119,6 +134,13 @@ public final class GatherPhase {
         this.sourceLookup = null;
         this.knownTargets.clear();
         this.blacklist.clear();
+        this.directMineSkip.clear();
+        this.unreachableDropIds.clear();
+        this.currentDropEntityId = -1;
+        this.currentDirectTarget = null;
+        this.directTargetTicks = 0;
+        this.directLookMissTicks = 0;
+        this.toolSwapCooldown = 0;
     }
 
     public Item targetItem() {
@@ -144,9 +166,15 @@ public final class GatherPhase {
             return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
         }
 
-        // 1. Stop immediately once inventory holds required count
+        if (toolSwapCooldown > 0) {
+            toolSwapCooldown--;
+        }
+        // 1. Stop immediately once inventory holds required count and any active movement has settled
         if (countInventoryItem(ctx, targetItem) >= targetTotalInInventory) {
             baritone.getInputOverrideHandler().clearAllKeys();
+            if (!isSafeToCancel) {
+                return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+            }
             return TickResult.done();
         }
 
@@ -158,33 +186,40 @@ public final class GatherPhase {
             return TickResult.failed();
         }
 
-        // 3. Blacklist unreachable closest target (or connected vein) on calcFailed
-        if (calcFailed && !knownTargets.isEmpty()) {
-            BetterBlockPos feet = ctx.playerFeet();
-            BlockPos closest = knownTargets.stream()
-                    .min(Comparator.comparingDouble(p -> p.distSqr(feet)))
-                    .orElse(null);
-            if (closest != null) {
-                List<BlockPos> toBlacklist = preferVeinClustering
-                        ? OreVeinClusterer.extractConnectedVein(closest, knownTargets)
-                        : Collections.singletonList(closest);
-                for (BlockPos p : toBlacklist) {
-                    blacklist.add(p.asLong());
+        // 3. Blacklist unreachable drop or closest target (or connected vein) on calcFailed
+        if (calcFailed) {
+            if (currentDropEntityId >= 0) {
+                unreachableDropIds.add(currentDropEntityId);
+                currentDropEntityId = -1;
+            } else if (!knownTargets.isEmpty()) {
+                BetterBlockPos feet = ctx.playerFeet();
+                BlockPos closest = knownTargets.stream()
+                        .min(Comparator.comparingDouble(p -> p.distSqr(feet)))
+                        .orElse(null);
+                if (closest != null) {
+                    List<BlockPos> toBlacklist = preferVeinClustering
+                            ? OreVeinClusterer.extractConnectedVein(closest, knownTargets)
+                            : Collections.singletonList(closest);
+                    for (BlockPos p : toBlacklist) {
+                        blacklist.add(p.asLong());
+                    }
+                    knownTargets.removeIf(p -> blacklist.contains(p.asLong()));
                 }
-                knownTargets.removeIf(p -> blacklist.contains(p.asLong()));
             }
         }
 
-        // 4. Pick up nearby matching ItemEntity drops first
-        BlockPos dropPos = findNearestMatchingDrop(ctx, targetItem);
-        if (dropPos != null) {
+        // 4. Pick up nearby matching ItemEntity drops first (using GoalNear r=1 so drops atop 1-block ledges don't require pillaring)
+        ItemEntity dropEntity = findNearestMatchingDrop(ctx, targetItem, unreachableDropIds);
+        if (dropEntity != null) {
+            currentDropEntityId = dropEntity.getId();
             baritone.getInputOverrideHandler().clearAllKeys();
             return TickResult.inProgress(new PathingCommandContext(
-                    new GoalBlock(dropPos),
+                    new GoalNear(dropEntity.blockPosition(), 1),
                     PathingCommandType.REVALIDATE_GOAL_AND_PATH,
-                    new CalculationContext(baritone, true)
+                    buildCalculationContext(baritone)
             ));
         }
+        currentDropEntityId = -1;
 
         // 5. Prune already-broken blocks & rescan periodically via FasterWorldScanner
         knownTargets.removeIf(p -> blacklist.contains(p.asLong()) || !matchesSourceBlock(ctx.world().getBlockState(p)));
@@ -208,6 +243,9 @@ public final class GatherPhase {
             double bestDistSq = Double.POSITIVE_INFINITY;
 
             for (BlockPos pos : knownTargets) {
+                if (directMineSkip.contains(pos.asLong())) {
+                    continue;
+                }
                 double d = pos.distSqr(feet);
                 if (d > (reach + 1.5) * (reach + 1.5) || d >= bestDistSq) {
                     continue;
@@ -224,15 +262,43 @@ public final class GatherPhase {
                 }
             }
             if (nearestReachable != null) {
+                if (!nearestReachable.equals(currentDirectTarget)) {
+                    currentDirectTarget = nearestReachable.immutable();
+                    directTargetTicks = 0;
+                    directLookMissTicks = 0;
+                }
+                directTargetTicks++;
+
+                BlockState targetState = ctx.world().getBlockState(nearestReachable);
+                // Ensure the best tool (even if freshly crafted into main inventory 9..35) is on the hotbar
+                if (pullBetterToolToHotbarIfNeeded(baritone, ctx, targetState)) {
+                    return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+                }
+
                 baritone.getInputOverrideHandler().clearAllKeys();
                 baritone.getLookBehavior().updateTarget(nearestRot, true);
-                MovementHelper.switchToBestToolFor(ctx, ctx.world().getBlockState(nearestReachable));
+                MovementHelper.switchToBestToolFor(ctx, targetState);
                 boolean aimReady = !Baritone.settings().slewRateAiming.value
                         || baritone.getLookBehavior().isAimSettled(6.0);
                 if (aimReady && ctx.isLookingAt(nearestReachable)) {
+                    directLookMissTicks = 0;
                     baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, true);
+                } else {
+                    directLookMissTicks++;
                 }
-                return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+                if (directLookMissTicks >= 16 || directTargetTicks >= 160) {
+                    // Direct raycast obstructed or stuck -> fall back to pathing closer via GoalTwoBlocks
+                    directMineSkip.add(nearestReachable.asLong());
+                    currentDirectTarget = null;
+                    directTargetTicks = 0;
+                    directLookMissTicks = 0;
+                } else {
+                    return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+                }
+            } else {
+                currentDirectTarget = null;
+                directTargetTicks = 0;
+                directLookMissTicks = 0;
             }
         }
 
@@ -251,7 +317,7 @@ public final class GatherPhase {
         return TickResult.inProgress(new PathingCommandContext(
                 composite,
                 PathingCommandType.REVALIDATE_GOAL_AND_PATH,
-                new CalculationContext(baritone, true)
+                buildCalculationContext(baritone)
         ));
     }
 
@@ -296,20 +362,91 @@ public final class GatherPhase {
         return sorted.size() <= max ? sorted : sorted.subList(0, max);
     }
 
-    private static BlockPos findNearestMatchingDrop(IPlayerContext ctx, Item targetItem) {
+    private CalculationContext buildCalculationContext(Baritone baritone) {
+        // Never allow Baritone's pathfinder to spend the gathered material itself (e.g. cobblestone,
+        // dirt, stone, netherrack) as throwaway scaffolding blocks while gathering it!
+        if (targetItem instanceof BlockItem blockItem
+                && Baritone.settings().acceptableThrowawayItems.value.contains(blockItem.getBlock())) {
+            return CalculationContext.withoutThrowaway(baritone, true);
+        }
+        return new CalculationContext(baritone, true);
+    }
+
+    private static ItemEntity findNearestMatchingDrop(IPlayerContext ctx, Item targetItem, Set<Integer> unreachableIds) {
         BetterBlockPos feet = ctx.playerFeet();
-        BlockPos best = null;
+        ItemEntity best = null;
         double bestDistSq = DROP_PICKUP_RADIUS_SQ;
         for (Entity e : ctx.entities()) {
-            if (e instanceof ItemEntity ie && !ie.getItem().isEmpty() && ie.getItem().is(targetItem)) {
+            if (e instanceof ItemEntity ie && ie.isAlive()
+                    && !unreachableIds.contains(ie.getId())
+                    && !ie.getItem().isEmpty() && ie.getItem().is(targetItem)) {
                 double d = ie.blockPosition().distSqr(feet);
                 if (d <= bestDistSq) {
                     bestDistSq = d;
-                    best = ie.blockPosition();
+                    best = ie;
                 }
             }
         }
         return best;
+    }
+
+    private boolean pullBetterToolToHotbarIfNeeded(Baritone baritone, IPlayerContext ctx, BlockState targetState) {
+        if (baritone == null || ctx == null || ctx.player() == null || targetState == null || toolSwapCooldown > 0) {
+            return false;
+        }
+        if (!(ctx.player().containerMenu instanceof InventoryMenu invMenu) || !invMenu.getCarried().isEmpty()) {
+            return false;
+        }
+        List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
+        int limit = Math.min(36, inv.size());
+        float bestHotbarSpeed = 0.0f;
+        boolean hotbarHasCorrect = false;
+        int emptyHotbarSlot = -1;
+        for (int i = 0; i < Math.min(9, limit); i++) {
+            ItemStack s = inv.get(i);
+            if (s == null || s.isEmpty()) {
+                if (emptyHotbarSlot < 0) {
+                    emptyHotbarSlot = i;
+                }
+                continue;
+            }
+            boolean correct = !targetState.requiresCorrectToolForDrops() || s.isCorrectToolForDrops(targetState);
+            float speed = s.getDestroySpeed(targetState);
+            if (correct && (!hotbarHasCorrect || speed > bestHotbarSpeed)) {
+                hotbarHasCorrect = true;
+                bestHotbarSpeed = speed;
+            }
+        }
+        int bestMainSlot = -1;
+        float bestMainSpeed = bestHotbarSpeed;
+        for (int i = 9; i < limit; i++) {
+            ItemStack s = inv.get(i);
+            if (s == null || s.isEmpty()) {
+                continue;
+            }
+            boolean correct = !targetState.requiresCorrectToolForDrops() || s.isCorrectToolForDrops(targetState);
+            float speed = s.getDestroySpeed(targetState);
+            if (correct && (!hotbarHasCorrect || speed > bestMainSpeed + 0.5f)) {
+                hotbarHasCorrect = true;
+                bestMainSpeed = speed;
+                bestMainSlot = i;
+            }
+        }
+        if (bestMainSlot >= 9) {
+            int destHotbar = emptyHotbarSlot >= 0 ? emptyHotbarSlot : 0;
+            // Atomic single-packet SWAP directly on InventoryMenu (works even when allowInventory == false!)
+            ctx.playerController().windowClick(
+                    invMenu.containerId,
+                    bestMainSlot,
+                    destHotbar,
+                    net.minecraft.world.inventory.ContainerInput.SWAP,
+                    ctx.player()
+            );
+            ctx.player().getInventory().setSelectedSlot(destHotbar);
+            toolSwapCooldown = 4;
+            return true;
+        }
+        return false;
     }
 
     public static int countInventoryItem(IPlayerContext ctx, Item item) {

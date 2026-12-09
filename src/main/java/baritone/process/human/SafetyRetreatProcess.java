@@ -248,7 +248,10 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
             if (distSq > 16.0 * 16.0) {
                 continue;
             }
-            boolean immediate = distSq <= IMMEDIATE_AWARENESS_DIST * IMMEDIATE_AWARENESS_DIST || recentlyHurt;
+            boolean unkillable = entity instanceof Warden || entity instanceof Creaking;
+            boolean immediate = distSq <= IMMEDIATE_AWARENESS_DIST * IMMEDIATE_AWARENESS_DIST
+                    || recentlyHurt
+                    || unkillable;
             long rememberedAt = rememberedThreats.get(entity.getId());
             boolean remembered = rememberedAt != Long.MIN_VALUE && (now - rememberedAt) <= THREAT_MEMORY_TICKS;
             if (!immediate) {
@@ -272,7 +275,7 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
             } else {
                 rememberedThreats.put(entity.getId(), now);
             }
-            double weight = (entity instanceof Creeper) ? 2.5 : 1.0;
+            double weight = unkillable ? 10.0 : ((entity instanceof Creeper) ? 2.5 : 1.0);
             result.add(new ThreatSample(entity.blockPosition(), distSq, weight));
         }
         vision.pruneStale(now, 80L);

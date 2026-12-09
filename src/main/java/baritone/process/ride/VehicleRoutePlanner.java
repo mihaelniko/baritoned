@@ -251,7 +251,7 @@ public final class VehicleRoutePlanner {
                 if (!world.isLoaded(x, z)) {
                     continue;
                 }
-                int y = findBoatSurfaceY(world, x, origin.getY(), z);
+                int y = findBoatLaunchSurfaceY(world, x, origin.getY(), z);
                 if (y == Integer.MIN_VALUE) {
                     continue;
                 }
@@ -259,8 +259,17 @@ public final class VehicleRoutePlanner {
                     continue;
                 }
                 double distFromOrigin = Math.hypot(dx, dz);
+                // Avoid placing directly inside the player's own hitbox (BoatItem.use rejects intersecting entities)
+                if (distFromOrigin < 1.35) {
+                    continue;
+                }
+                // On water, the water surface sits 0.12 blocks below an adjacent solid shore block, so a 1.375-wide
+                // boat centered on a wall-adjacent water block clips the shore wall and BoatItem.use() returns FAIL!
+                // Strongly prefer open water (>= 1 block off solid walls) while keeping ice-corridor spots eligible.
+                boolean isWaterCell = isWater(world.get(x, y, z));
+                double wallPenalty = (isWaterCell && hasAdjacentWall(world, x, y, z)) ? 25.0 : 0.0;
                 double distToGoal = goal != null ? Math.hypot(goal.getX() - x, goal.getZ() - z) : 0.0;
-                double score = distFromOrigin * 2.0 + distToGoal * 0.25;
+                double score = distFromOrigin * 2.0 + distToGoal * 0.25 + wallPenalty;
                 if (score < bestScore) {
                     bestScore = score;
                     best = new BlockPos(x, y, z);
@@ -449,6 +458,10 @@ public final class VehicleRoutePlanner {
                 if (isWater(world.get(nx, ny, nz))) {
                     step += 2.5; // shallow 1-deep water slows horses
                 }
+                // Horses are 1.4 blocks wide: penalize wall-adjacent cells so routes swing cleanly clear of corners!
+                if (hasAdjacentWall(world, nx, ny, nz)) {
+                    step += 3.5;
+                }
                 relax(VehicleKind.HORSE, nx, ny, nz, curKey, curG + step, goal, open, gScore, cameFrom, closed);
                 break; // found the standing surface for this (nx, nz)
             }
@@ -476,6 +489,9 @@ public final class VehicleRoutePlanner {
                     continue;
                 }
                 double step = DIR_8_COST[i] + (dy == 1 ? 0.25 : (dy < -1 ? 0.4 * (-dy) : 0.0));
+                if (hasAdjacentWall(world, nx, ny, nz)) {
+                    step += 3.5;
+                }
                 relax(VehicleKind.CAMEL, nx, ny, nz, curKey, curG + step, goal, open, gScore, cameFrom, closed);
                 break;
             }
@@ -678,6 +694,10 @@ public final class VehicleRoutePlanner {
             if (!isCellPassable(world, vehicle, x, y, z)) {
                 return false;
             }
+            if ((vehicle.kind() == VehicleKind.HORSE || vehicle.kind() == VehicleKind.CAMEL || vehicle.kind() == VehicleKind.BOAT)
+                    && hasAdjacentWall(world, x, y, z)) {
+                return false;
+            }
         }
         return true;
     }
@@ -850,6 +870,27 @@ public final class VehicleRoutePlanner {
     public static boolean isMinecartRailAt(BlockQuery world, int x, int y, int z) {
         BlockState at = world.get(x, y, z);
         return at.getBlock() instanceof BaseRailBlock && isOpenAir(world.get(x, y + 1, z));
+    }
+
+    /**
+     * Launch-only surface finder for {@link #findBoatLaunchSpot}: accepts strictly water or ice
+     * (never dry stone/dirt shoreline blocks!) so carried boats are placed on water/ice rather than
+     * under the player's own dry feet.
+     */
+    private static int findBoatLaunchSurfaceY(BlockQuery world, int x, int hintY, int z) {
+        int waterY = findSurfaceWaterY(world, x, hintY, z);
+        if (waterY != Integer.MIN_VALUE) {
+            return waterY;
+        }
+        for (int dy = 1; dy >= -1; dy--) {
+            int y = hintY + dy;
+            BlockState below = world.get(x, y - 1, z);
+            BlockState at = world.get(x, y, z);
+            if (VehicleSnapshot.isIceBlock(below) && isOpenAir(at)) {
+                return y;
+            }
+        }
+        return Integer.MIN_VALUE;
     }
 
     private static int findBoatSurfaceY(BlockQuery world, int x, int hintY, int z) {

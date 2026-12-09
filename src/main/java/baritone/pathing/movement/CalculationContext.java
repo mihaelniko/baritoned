@@ -156,11 +156,28 @@ public class CalculationContext {
         this(
                 baritone,
                 forUseOnAnotherThread,
+                Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway()
+        );
+    }
+
+    /**
+     * Builds a {@link CalculationContext} with throwaway block placement explicitly disabled,
+     * preventing temporary gathering phases from spending freshly gathered crafting blocks
+     * (e.g. cobblestone, stone, dirt, netherrack) as pathing scaffolding.
+     */
+    public static CalculationContext withoutThrowaway(IBaritone baritone, boolean forUseOnAnotherThread) {
+        return new CalculationContext(baritone, forUseOnAnotherThread, false);
+    }
+
+    private CalculationContext(IBaritone baritone, boolean forUseOnAnotherThread, boolean hasThrowaway) {
+        this(
+                baritone,
+                forUseOnAnotherThread,
                 baritone.getPlayerContext().world(),
                 (WorldData) baritone.getPlayerContext().worldData(),
                 new BlockStateInterface(baritone.getPlayerContext(), forUseOnAnotherThread),
                 new ToolSet(baritone.getPlayerContext().player()),
-                Baritone.settings().allowPlace.value && ((Baritone) baritone).getInventoryBehavior().hasGenericThrowaway(),
+                hasThrowaway,
                 Baritone.settings().allowWaterBucketFall.value
                         && hasWaterBucketInHotbar(baritone.getPlayerContext().player())
                         && !PlayerAttributesSnapshot.doesWaterEvaporate(baritone.getPlayerContext().world()),

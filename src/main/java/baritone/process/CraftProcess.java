@@ -131,7 +131,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
 
     @Override
     public boolean isTemporary() {
-        return isAutonomousActiveOrCleaning();
+        return isAutonomousMode() || (mode == Mode.IDLE && lastWasTemporary);
     }
 
     @Override
@@ -352,6 +352,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
     public void onLostControl() {
         // Explicit cancellation / takeover by another non-temporary process -> stop immediately
         finishAndCleanup(false);
+        this.workstationSession.resetAll();
     }
 
     @Override
@@ -416,7 +417,8 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         if (needsSegmentCleanup) {
             needsSegmentCleanup = false;
-            lastWasTemporary = false;
+            // Preserve lastWasTemporary so PathingControlManager.executeProcesses() (checked AFTER onTick)
+            // and next tick's preTick() still see isTemporary() == true and NEVER cancel the resumed worker!
             return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
         }
         if (mode == Mode.IDLE || ctx == null || ctx.player() == null || ctx.world() == null) {
@@ -722,6 +724,10 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         if (res.status() == WorkstationSession.Status.DONE || res.status() == WorkstationSession.Status.FAILED) {
             boolean wasAuto = isAutonomousMode();
             finishAndCleanup(wasAuto);
+            if (needsSegmentCleanup) {
+                needsSegmentCleanup = false;
+                return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+            }
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         return res.command();
@@ -816,6 +822,10 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
 
         boolean wasAuto = isAutonomousMode();
         finishAndCleanup(wasAuto);
+        if (needsSegmentCleanup) {
+            needsSegmentCleanup = false;
+            return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+        }
         return new PathingCommand(null, PathingCommandType.DEFER);
     }
 
@@ -873,6 +883,10 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
 
         boolean wasAuto = isAutonomousMode();
         finishAndCleanup(wasAuto);
+        if (needsSegmentCleanup) {
+            needsSegmentCleanup = false;
+            return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+        }
         return new PathingCommand(null, PathingCommandType.DEFER);
     }
 

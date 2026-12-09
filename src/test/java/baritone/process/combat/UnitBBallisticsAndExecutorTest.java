@@ -112,9 +112,9 @@ public class UnitBBallisticsAndExecutorTest {
         assertTrue("Must strike on downward arc of crit jump",
                 CombatExecutor.shouldStrikeMelee(2.5, 3.0, 1.0f, 0.92f, true, true, false, -0.15, false));
 
-        // 3. Mace smash fires on descent even at 0.60 cooldown
-        assertTrue("Mace smash strikes while falling",
-                CombatExecutor.shouldStrikeMelee(2.5, 3.0, 0.60f, 0.92f, true, false, false, -0.4, true));
+        // 3. Mace smash fires on descent even immediately after hotbar switch (cooldown reset to 0.05)
+        assertTrue("Mace smash strikes while falling even right after hotbar switch",
+                CombatExecutor.shouldStrikeMelee(2.5, 3.0, 0.05f, 0.92f, true, false, false, -0.4, true));
 
         // 4. Safe crit jump gating
         assertTrue(CombatExecutor.shouldJumpForCrit(true, true, false, false, true, true, 2.5, 3.0, 0.80f, zombie));

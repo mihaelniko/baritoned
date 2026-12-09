@@ -43,6 +43,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -265,7 +266,7 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
         if (explicitMode == CombatMode.HUNT) {
             return false;
         }
-        return isTemporaryModeActive() || (needsSegmentCleanup && lastWasTemporary);
+        return isTemporaryModeActive() || (getMode() == CombatMode.OFF && lastWasTemporary);
     }
 
     @Override
@@ -372,9 +373,9 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
         // 1. Single-tick temporary segment cleanup after combat movement so resumed workers never inherit combat goals
         if (needsSegmentCleanup) {
             needsSegmentCleanup = false;
-            boolean wasTemp = lastWasTemporary;
-            lastWasTemporary = false;
-            if (wasTemp) {
+            // Preserve lastWasTemporary so PathingControlManager.executeProcesses() (checked AFTER onTick)
+            // and next tick's preTick() still see isTemporary() == true!
+            if (lastWasTemporary) {
                 return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
             }
             return new PathingCommand(null, PathingCommandType.DEFER);
@@ -619,13 +620,18 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
-        // If creeper is within blast range and swelling heavily, raise shield facing it immediately!
+        // Sprint away at full speed on early/mid swell so the Creeper defuses instead of exploding;
+        // only raise shield (which slows movement to 20%!) when detonation is imminent within blast range.
         boolean shieldRaised = false;
-        if (creeper.distance <= 5.5 && hasUsableShield(player) && Baritone.settings().combatUseShield.value) {
+        if (creeper.distance <= 4.5 && creeper.creeperSwell >= 0.72f
+                && hasUsableShield(player) && Baritone.settings().combatUseShield.value) {
             shieldRaised = executor.raiseShieldFacing(baritone, ctx, creeper.aimPoint, true);
-        } else if (creeper.creeperSwell < 0.35f && creeperEntity != null) {
-            // Early swell: knock it back with a sprint hit if in reach!
-            executor.executeMeleeTick(baritone, ctx, creeperEntity, creeper, 1);
+        } else {
+            executor.releaseShield(ctx);
+            if (creeper.creeperSwell < 0.25f && creeperEntity != null) {
+                // Very early swell: knock it back with a sprint hit if in reach!
+                executor.executeMeleeTick(baritone, ctx, creeperEntity, creeper, 1);
+            }
         }
 
         if (!canIssueMovementGoal) {
@@ -637,7 +643,7 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
             baritone.getInputOverrideHandler().setInputForceState(Input.SPRINT, true);
         }
         return new PathingCommand(
-                new GoalRunAway(CombatTactics.CREEPER_KITE_RADIUS, creeperPos),
+                new GoalRunAway(Math.max(7.5, CombatTactics.CREEPER_KITE_RADIUS), creeperPos),
                 PathingCommandType.REVALIDATE_GOAL_AND_PATH
         );
     }
@@ -683,9 +689,25 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
+        boolean maceSmashWindow = Baritone.settings().combatAllowMaceSmash.value
+                && !player.onGround()
+                && player.getDeltaMovement().y < -0.05
+                && player.fallDistance >= 1.5
+                && !target.isSwellingCreeper()
+                && projThreat == null
+                && WeaponSelector.selectBestMelee(
+                        player.getInventory().getNonEquipmentItems(),
+                        target.traits,
+                        nearbyHostiles,
+                        (float) player.fallDistance,
+                        true,
+                        Baritone.settings().itemSaver.value,
+                        Baritone.settings().itemSaverThreshold.value
+                ).isMaceSmash;
+
         boolean shieldReady = hasUsableShield(player) && !isShieldOnCooldown(player);
         float cooldown = player.getAttackStrengthScale(0.5f);
-        boolean wantShield = CombatExecutor.shouldRaiseShield(
+        boolean wantShield = !maceSmashWindow && CombatExecutor.shouldRaiseShield(
                 Baritone.settings().combatUseShield.value,
                 shieldReady,
                 isShieldOnCooldown(player),
@@ -851,20 +873,32 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
     }
 
     private void recordDamageRetaliation(LocalPlayer player, long now) {
+        // 1. MC 26.3 clients populate lastDamageSource via ClientboundDamageEventPacket (even for neutral mobs & ranged snipers!)
+        DamageSource lastSource = player.getLastDamageSource();
+        if (lastSource != null) {
+            Entity attackerEntity = lastSource.getEntity();
+            if (attackerEntity instanceof LivingEntity living && living.isAlive() && living.getId() != player.getId()) {
+                retaliationUntil.put(living.getId(), now + RETALIATION_MEMORY_TICKS);
+                blacklistedUntil.remove(living.getId());
+                return;
+            }
+        }
+        // 2. Fallback to getLastHurtByMob() (server-side / headless test hooks)
         LivingEntity attacker = player.getLastHurtByMob();
         if (attacker != null && attacker.isAlive() && attacker.getId() != player.getId()) {
             retaliationUntil.put(attacker.getId(), now + RETALIATION_MEMORY_TICKS);
             blacklistedUntil.remove(attacker.getId());
             return;
         }
-        // Fallback: attribute to nearest hostile or projectile owner within range
+        // 3. Fallback: attribute to nearest hostile OR melee-range retaliatable neutral mob (never villagers/tamed pets)
         Entity nearest = null;
         double bestSq = 20.0 * 20.0;
         for (Entity e : ctx.entities()) {
-            if (e instanceof LivingEntity living && living.isAlive() && living.getId() != player.getId()
-                    && ThreatAssessor.isHostilePvEThreat(living, player, false)) {
+            if (e instanceof LivingEntity living && living.isAlive() && living.getId() != player.getId()) {
                 double dSq = living.distanceToSqr(player);
-                if (dSq < bestSq) {
+                boolean eligible = ThreatAssessor.isHostilePvEThreat(living, player, false)
+                        || (dSq <= 5.5 * 5.5 && ThreatAssessor.isHostilePvEThreat(living, player, true));
+                if (eligible && dSq < bestSq) {
                     bestSq = dSq;
                     nearest = living;
                 }

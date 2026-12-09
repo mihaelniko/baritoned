@@ -89,6 +89,7 @@ public final class FurnaceManager {
         public int assignedInputCount;
         public int loadedInputCount;
         public Map<Item, Integer> plannedFuel;
+        public long depositedFuelTicks;
         public long estimatedReadyTick;
         public boolean loaded;
         public boolean holdsItems;
@@ -99,6 +100,7 @@ public final class FurnaceManager {
             this.effectiveCookTicks = assignment.effectiveCookTicksPerItem();
             this.assignedInputCount = assignment.inputCount();
             this.plannedFuel = new LinkedHashMap<>(assignment.fuelToLoad());
+            this.depositedFuelTicks = 0L;
             this.estimatedReadyTick = 0L;
             this.loaded = false;
             this.holdsItems = false;
@@ -490,7 +492,13 @@ public final class FurnaceManager {
                 int need = pendingDepositTargetCount - cur;
                 if (need > 0 && (inTarget.isEmpty() || inTarget.is(carried.getItem()))) {
                     int btn = carried.getCount() <= need ? 0 : 1;
+                    int placedCount = btn == 0 ? carried.getCount() : 1;
+                    Item carriedItem = carried.getItem();
                     controller.windowClick(menu.containerId, pendingDepositSlot, btn, ContainerInput.PICKUP, ctx.player());
+                    if (pendingDepositSlot == FUEL_SLOT) {
+                        target.depositedFuelTicks += (long) placedCount * FuelCatalog.burnTicks(carriedItem);
+                        pendingDepositTargetCount = Math.max(0, pendingDepositTargetCount - placedCount);
+                    }
                     clickCooldown = delay;
                     target.holdsItems = true;
                     return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
@@ -550,9 +558,10 @@ public final class FurnaceManager {
             }
         }
 
-        // 3. Load minimal fuel into FUEL_SLOT (1), accounting for existing fuel/lit state
+        // 3. Load minimal fuel into FUEL_SLOT (1), accounting for already-deposited fuel (which the server
+        // immediately ignites out of slot 1 as soon as input is present!) plus any pre-existing fuel/lit state.
         long neededFuelTicks = (long) Math.max(curIn, target.assignedInputCount) * FuelCatalog.TICKS_PER_SMELTED_ITEM;
-        long existingFuelTicks = estimateExistingFurnaceFuelTicks(menu);
+        long existingFuelTicks = Math.max(target.depositedFuelTicks, estimateExistingFurnaceFuelTicks(menu));
         if (existingFuelTicks < neededFuelTicks) {
             Map<Item, Integer> neededMore = FuelCatalog.selectMinimalFuelForTicks(
                     snapshotMenuPlayerFuel(menu), neededFuelTicks - existingFuelTicks);
@@ -563,9 +572,16 @@ public final class FurnaceManager {
                 }
                 int invSlot = findExactItemInvSlot(menu, fe.getKey());
                 if (invSlot >= 0) {
+                    ItemStack stack = menu.getSlot(invSlot).getItem();
+                    int stackCountBefore = stack.isEmpty() ? 0 : stack.getCount();
+                    Item stackItemBefore = stack.getItem();
                     int curFuel = inFuelSlot.isEmpty() ? 0 : inFuelSlot.getCount();
                     int desiredFuel = Math.min(64, curFuel + fe.getValue());
+                    boolean movedAllNow = stackCountBefore > 0 && stackCountBefore <= fe.getValue();
                     beginThrottledTransfer(ctx, controller, menu, invSlot, FUEL_SLOT, desiredFuel, fe.getValue());
+                    if (movedAllNow) {
+                        target.depositedFuelTicks += (long) stackCountBefore * FuelCatalog.burnTicks(stackItemBefore);
+                    }
                     clickCooldown = delay;
                     target.holdsItems = true;
                     return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));

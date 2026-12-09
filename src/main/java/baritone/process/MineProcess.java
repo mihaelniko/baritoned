@@ -437,7 +437,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
     }
 
     public List<BlockPos> droppedItemsScan() {
-        if (!Baritone.settings().mineScanDroppedItems.value) {
+        if (!Baritone.settings().mineScanDroppedItems.value || this.filter == null) {
             return Collections.emptyList();
         }
         List<BlockPos> ret = new ArrayList<>();
@@ -621,7 +621,7 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
         this.stripMinePlanner = null;
         this.lastLegitScanPos = null;
         this.anticipatedDrops = new HashMap<>();
-        if (filter != null) {
+        if (this.filter != null) {
             rescan(new ArrayList<>(), droppedItemsScan(), new ArrayList<>(blacklist), new CalculationContext(baritone));
         }
     }

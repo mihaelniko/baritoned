@@ -125,6 +125,8 @@ public class UnitDAutonomousHooksAndCommandsTest {
         assertNotNull(cleanupCmd);
         assertEquals(PathingCommandType.CANCEL_AND_SET_GOAL, cleanupCmd.commandType);
         assertNull(cleanupCmd.goal);
+        assertTrue("isTemporary() MUST remain true AFTER cleanup onTick() because PathingControlManager checks it post-onTick()",
+                process.isTemporary());
         assertFalse("After cleanup tick, CraftProcess must be completely inactive", process.isActive());
 
         // 3. onLostControl() cancels immediately even from autonomous mode

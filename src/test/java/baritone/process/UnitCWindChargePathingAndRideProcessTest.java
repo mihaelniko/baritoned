@@ -303,6 +303,8 @@ public class UnitCWindChargePathingAndRideProcessTest {
         PathingCommand cleanup = ride.onTick(false, true);
         assertEquals(PathingCommandType.CANCEL_AND_SET_GOAL, cleanup.commandType);
         assertNull(cleanup.goal);
+        assertTrue("isTemporary() MUST remain true AFTER cleanup onTick() because PathingControlManager checks it post-onTick()",
+                ride.isTemporary());
         assertFalse("After single cleanup tick, RideProcess must go idle so worker resumes", ride.isActive());
 
         // Pure auto-boat gate checks & goal position extraction

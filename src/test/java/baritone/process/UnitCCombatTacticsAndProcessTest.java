@@ -126,6 +126,8 @@ public class UnitCCombatTacticsAndProcessTest {
         assertNotNull(cleanupCmd);
         assertEquals(PathingCommandType.CANCEL_AND_SET_GOAL, cleanupCmd.commandType);
         assertNull(cleanupCmd.goal);
+        assertTrue("isTemporary() MUST remain true AFTER cleanup onTick() because PathingControlManager checks it post-onTick()",
+                combat.isTemporary());
         assertFalse("After the single cleanup tick, CombatProcess must yield cleanly back to worker",
                 combat.isActive());
 

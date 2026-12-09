@@ -90,6 +90,7 @@ public final class WorkstationSession {
     private final EnumMap<WorkstationKind, BlockOptionalMetaLookup> lookups = new EnumMap<>(WorkstationKind.class);
     private final List<PlacedWorkstation> placedWorkstations = new ArrayList<>();
     private final Set<BlockPos> blacklistedPositions = new HashSet<>();
+    private final Set<BlockPos> failedPlacementSpots = new HashSet<>();
 
     // Transient open handshake state
     private BlockPos openingPos;
@@ -156,6 +157,7 @@ public final class WorkstationSession {
         this.placingKind = null;
         this.ticksPlacing = 0;
         this.placeClickCooldown = 0;
+        this.failedPlacementSpots.clear();
         this.reclaimingCurrent = null;
         this.reclaimingCollecting = false;
         this.ticksReclaiming = 0;
@@ -263,6 +265,12 @@ public final class WorkstationSession {
                 + Math.abs(p.getY() - feet.y) * 2));
 
         for (BlockPos cand : candidates) {
+            if (failedPlacementSpots.contains(cand)) {
+                continue;
+            }
+            if (ctx.player().getBoundingBox().inflate(0.08).intersects(new net.minecraft.world.phys.AABB(cand))) {
+                continue;
+            }
             BlockState at = world.getBlockState(cand);
             if (!at.canBeReplaced() || !at.getFluidState().isEmpty() || at.getBlock() instanceof BaseFireBlock) {
                 continue;
@@ -318,7 +326,19 @@ public final class WorkstationSession {
         if (placeClickCooldown > 0) {
             placeClickCooldown--;
         }
+        if (ticksPlacing > 18 && failedPlacementSpots.size() < 6) {
+            failedPlacementSpots.add(placingPos.immutable());
+            Optional<BlockPos> alt = findPlacementSpot(ctx, ctx.playerController().getBlockReachDistance());
+            if (alt.isPresent()) {
+                placingPos = alt.get();
+                ticksPlacing = 0;
+                placeClickCooldown = 0;
+                baritone.getInputOverrideHandler().clearAllKeys();
+                return StepResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+            }
+        }
         if (ticksPlacing > PLACE_TIMEOUT_TICKS) {
+            failedPlacementSpots.add(placingPos.immutable());
             placingPos = null;
             placingKind = null;
             baritone.getInputOverrideHandler().clearAllKeys();

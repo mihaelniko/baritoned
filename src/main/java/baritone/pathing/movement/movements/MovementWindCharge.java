@@ -62,6 +62,8 @@ public class MovementWindCharge extends Movement {
 
     private final boolean isVerticalClimb;
     private boolean launched;
+    private boolean gapJumped;
+    private int aimPrepTicks;
     private int airTicks;
     private int cooldownWaitTicks;
     private int savedHotbarSlot = -1;
@@ -77,6 +79,8 @@ public class MovementWindCharge extends Movement {
         super.reset();
         restoreHotbarSlot();
         launched = false;
+        gapJumped = false;
+        aimPrepTicks = 0;
         airTicks = 0;
         cooldownWaitTicks = 0;
     }
@@ -338,7 +342,8 @@ public class MovementWindCharge extends Movement {
         }
 
         BetterBlockPos feet = ctx.playerFeet();
-        if (feet.equals(dest) && ctx.player().onGround()) {
+        if ((feet.equals(dest) || (feet.y == dest.y && Math.abs(feet.x - dest.x) + Math.abs(feet.z - dest.z) <= 1 && launched))
+                && ctx.player().onGround()) {
             restoreHotbarSlot();
             return state.setStatus(MovementStatus.SUCCESS);
         }
@@ -374,7 +379,10 @@ public class MovementWindCharge extends Movement {
         // In-flight steering onto dest
         airTicks++;
         state.setTarget(new MovementTarget(toDest, true));
-        state.setInput(Input.MOVE_FORWARD, true);
+        // Hold forward toward the ledge once rising near ledge height (or immediately on horizontal gap jumps)
+        if (!isVerticalClimb || ctx.player().position().y >= dest.y - 1.2 || airTicks >= 4) {
+            state.setInput(Input.MOVE_FORWARD, true);
+        }
         if (!isVerticalClimb) {
             state.setInput(Input.SPRINT, true);
         }
@@ -398,8 +406,9 @@ public class MovementWindCharge extends Movement {
             Vec3 destCenter
     ) {
         double horizDist = Math.hypot(destCenter.x - ctx.player().position().x, destCenter.z - ctx.player().position().z);
-        if (horizDist > 0.95) {
+        if (horizDist > 1.15) {
             // Walk close to cliff wall first so burst lifts straight up onto the ledge
+            aimPrepTicks = 0;
             state.setTarget(new MovementTarget(toDest, true));
             state.setInput(Input.MOVE_FORWARD, true);
             return state;
@@ -412,8 +421,16 @@ public class MovementWindCharge extends Movement {
         selectWindChargeSlot(slot);
         Rotation burstRot = WindChargePhysics.computeVerticalClimbRotation(toDest.getYaw(), horizDist);
         state.setTarget(new MovementTarget(burstRot, true, true));
+
+        // Wait 1 tick for LookBehavior to apply downward pitch before throwing so WindCharge never fires skyward!
+        boolean pitchAligned = Math.abs(ctx.player().getXRot() - burstRot.getPitch()) <= 8.0f;
+        if (aimPrepTicks < 1 && !pitchAligned) {
+            aimPrepTicks++;
+            return state;
+        }
+
         state.setInput(Input.JUMP, true);
-        ctx.playerController().processRightClick(ctx.player(), ctx.world(), slot.hand());
+        fireWindChargeWithExactRotation(slot, burstRot);
         launched = true;
         airTicks = 0;
         return state;
@@ -425,25 +442,56 @@ public class MovementWindCharge extends Movement {
             Rotation toDest
     ) {
         Vec3 srcCenter = VecUtils.getBlockPosCenter(src);
-        double distFromSrc = Math.hypot(ctx.player().position().x - srcCenter.x, ctx.player().position().z - srcCenter.z);
-        if (distFromSrc < 0.30 || !ctx.player().onGround()) {
+        double dx = Integer.compare(dest.x, src.x);
+        double dz = Integer.compare(dest.z, src.z);
+        double progressAlongSrc = (ctx.player().position().x - srcCenter.x) * dx
+                + (ctx.player().position().z - srcCenter.z) * dz;
+
+        if (!gapJumped) {
+            // Sprint forward toward the takeoff edge of src and jump with full forward sprint velocity first!
             state.setTarget(new MovementTarget(toDest, true));
             state.setInput(Input.MOVE_FORWARD, true);
             state.setInput(Input.SPRINT, true);
+            if (progressAlongSrc >= 0.15 && ctx.player().onGround()) {
+                selectWindChargeSlot(slot);
+                state.setInput(Input.JUMP, true);
+                gapJumped = true;
+                aimPrepTicks = 0;
+            }
             return state;
         }
 
+        // 1 tick after sprint-jumping off the edge: snap rear-downward and fire Wind Charge behind feet!
         selectWindChargeSlot(slot);
         int gapBlocks = Math.abs(dest.x - src.x) + Math.abs(dest.z - src.z);
         Rotation burstRot = WindChargePhysics.computeGapBoostRotation(toDest.getYaw(), gapBlocks, dest.y - src.y);
         state.setTarget(new MovementTarget(burstRot, true, true));
-        state.setInput(Input.MOVE_FORWARD, true);
-        state.setInput(Input.SPRINT, true);
-        state.setInput(Input.JUMP, true);
-        ctx.playerController().processRightClick(ctx.player(), ctx.world(), slot.hand());
+        // Hold MOVE_BACK while momentarily facing backward so air-control pushes FORWARD toward dest
+        state.setInput(Input.MOVE_BACK, true);
+        fireWindChargeWithExactRotation(slot, burstRot);
         launched = true;
         airTicks = 0;
         return state;
+    }
+
+    /**
+     * Fires {@code processRightClick} with exact {@code burstRot} applied to the player's rotation
+     * (preserving/restoring camera rotation under {@code freeLook}) so {@code ServerboundUseItemPacket}
+     * always launches the Wind Charge along {@code burstRot} instead of the previous tick's look angle.
+     */
+    private void fireWindChargeWithExactRotation(WindChargePhysics.WindChargeSlot slot, Rotation burstRot) {
+        float prevYaw = ctx.player().getYRot();
+        float prevPitch = ctx.player().getXRot();
+        ctx.player().setYRot(burstRot.getYaw());
+        ctx.player().setXRot(burstRot.getPitch());
+        try {
+            ctx.playerController().processRightClick(ctx.player(), ctx.world(), slot.hand());
+        } finally {
+            if (Baritone.settings().freeLook.value) {
+                ctx.player().setYRot(prevYaw);
+                ctx.player().setXRot(prevPitch);
+            }
+        }
     }
 
     private WindChargePhysics.WindChargeSlot ensureWindChargeOnHotbar() {

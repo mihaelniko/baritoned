@@ -193,7 +193,18 @@ public class MovementFall extends Movement {
                     );
                     if (!placedMlg && WindChargePhysics.shouldTriggerMlgBurst(
                             distAboveDest, ctx.player().getDeltaMovement().y, onCooldown)) {
-                        ctx.playerController().processRightClick(ctx.player(), ctx.world(), mlgSlot.hand());
+                        float prevYaw = ctx.player().getYRot();
+                        float prevPitch = ctx.player().getXRot();
+                        ctx.player().setYRot(targetRotation.getYaw());
+                        ctx.player().setXRot(targetRotation.getPitch());
+                        try {
+                            ctx.playerController().processRightClick(ctx.player(), ctx.world(), mlgSlot.hand());
+                        } finally {
+                            if (Baritone.settings().freeLook.value) {
+                                ctx.player().setYRot(prevYaw);
+                                ctx.player().setXRot(prevPitch);
+                            }
+                        }
                         placedMlg = true;
                         placedStrategy = activeStrategy;
                     }

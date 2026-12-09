@@ -94,8 +94,10 @@ public final class CombatExecutor {
             return false;
         }
         if (isMaceSmash) {
-            // Mace smash fires immediately during descent even if cooldown isn't 100%
-            return verticalVelocity < -0.05 && attackStrengthScale >= 0.55f;
+            // Switching from sword to Mace mid-fall resets attackStrengthTicker to 0 on MC clients,
+            // and MaceItem.getAttackDamageBonus() applies full smash damage regardless of attack cooldown.
+            // Strike immediately during descent before ground impact!
+            return verticalVelocity < -0.05;
         }
         if (attackStrengthScale < cooldownThreshold) {
             return false;
@@ -281,9 +283,9 @@ public final class CombatExecutor {
             }
         }
 
-        // 2. Aim smoothly (urgent for swelling creepers)
+        // 2. Aim smoothly (urgent for swelling creepers and mid-fall Mace smashes)
         Rotation aim = BallisticsSolver.calcDirectAim(ctx.playerHead(), target.aimPoint);
-        boolean urgent = target.isSwellingCreeper();
+        boolean urgent = target.isSwellingCreeper() || choice.isMaceSmash;
         baritone.getLookBehavior().updateTarget(aim, true, urgent);
 
         double reach = ctx.playerController().getEntityReachDistance();

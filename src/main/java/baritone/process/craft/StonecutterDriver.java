@@ -56,11 +56,15 @@ public final class StonecutterDriver {
         SELECT_RECIPE,
         WAIT_RESULT,
         EXTRACT_RESULT,
+        WAIT_EXTRACT_SYNC,
         RETURN_LEFTOVER
     }
 
     private RecipeEntry activeRecipe;
     private int remainingBatches;
+    private int targetTotalOutputs;
+    private int initialOutputCount;
+    private boolean initializedOutputCount;
     private int targetInsertCount;
     private int clickCooldown;
     private int phaseTicks;
@@ -71,6 +75,9 @@ public final class StonecutterDriver {
     public void start(RecipeEntry recipe, int batches) {
         this.activeRecipe = Objects.requireNonNull(recipe, "recipe");
         this.remainingBatches = Math.max(1, batches);
+        this.targetTotalOutputs = this.remainingBatches * Math.max(1, recipe.outputCount());
+        this.initialOutputCount = 0;
+        this.initializedOutputCount = false;
         this.targetInsertCount = 0;
         this.clickCooldown = 0;
         this.phaseTicks = 0;
@@ -82,6 +89,9 @@ public final class StonecutterDriver {
     public void reset() {
         this.activeRecipe = null;
         this.remainingBatches = 0;
+        this.targetTotalOutputs = 0;
+        this.initialOutputCount = 0;
+        this.initializedOutputCount = false;
     }
 
     // -------------------------------------------------------------------------
@@ -179,6 +189,17 @@ public final class StonecutterDriver {
             return Status.FAILED;
         }
 
+        if (!initializedOutputCount) {
+            initialOutputCount = countItemInPlayerInv(ctx, activeRecipe.output());
+            initializedOutputCount = true;
+        }
+        int totalProduced = Math.max(0, countItemInPlayerInv(ctx, activeRecipe.output()) - initialOutputCount);
+        if (totalProduced >= targetTotalOutputs && phase != Phase.RETURN_LEFTOVER) {
+            remainingBatches = 0;
+            phase = Phase.RETURN_LEFTOVER;
+            phaseTicks = 0;
+        }
+
         int delay = Math.max(1, clickDelayTicks);
         if (clickCooldown > 0) {
             clickCooldown--;
@@ -199,6 +220,8 @@ public final class StonecutterDriver {
                 return tickWaitResult(ctx, menu);
             case EXTRACT_RESULT:
                 return tickExtractResult(ctx, controller, menu, delay);
+            case WAIT_EXTRACT_SYNC:
+                return tickWaitExtractSync(ctx, menu);
             case RETURN_LEFTOVER:
                 return tickReturnLeftover(ctx, controller, menu, delay);
             default:
@@ -353,37 +376,45 @@ public final class StonecutterDriver {
             outputBeforeExtract = countItemInPlayerInv(ctx, activeRecipe.output());
             controller.windowClick(menu.containerId, RESULT_SLOT, 0, ContainerInput.QUICK_MOVE, ctx.player());
             clickCooldown = delay;
-            // Re-check gained count on next tick
-            int now = countItemInPlayerInv(ctx, activeRecipe.output());
-            int gained = now - outputBeforeExtract;
-            if (gained > 0) {
-                int cutBatches = Math.max(1, gained / Math.max(1, activeRecipe.outputCount()));
-                remainingBatches = Math.max(0, remainingBatches - cutBatches);
-            }
-            if (remainingBatches <= 0) {
-                phase = Phase.RETURN_LEFTOVER;
-                phaseTicks = 0;
-            } else if (!menu.hasInputItem()) {
-                phase = Phase.CLEAR_INPUT;
-                phaseTicks = 0;
-            } else {
-                // Re-select button in case server clears selection between stacks
-                phase = Phase.SELECT_RECIPE;
-                phaseTicks = 0;
-            }
+            phase = Phase.WAIT_EXTRACT_SYNC;
+            phaseTicks = 0;
             return Status.IN_PROGRESS;
         }
 
-        int now = countItemInPlayerInv(ctx, activeRecipe.output());
-        int gained = now - outputBeforeExtract;
-        if (gained > 0) {
-            int cutBatches = Math.max(1, gained / Math.max(1, activeRecipe.outputCount()));
-            remainingBatches = Math.max(0, remainingBatches - cutBatches);
-        }
+        int totalProduced = Math.max(0, countItemInPlayerInv(ctx, activeRecipe.output()) - initialOutputCount);
+        int outPerBatch = Math.max(1, activeRecipe.outputCount());
+        remainingBatches = Math.max(0, (targetTotalOutputs - totalProduced + outPerBatch - 1) / outPerBatch);
         if (remainingBatches <= 0) {
             phase = Phase.RETURN_LEFTOVER;
         } else {
             phase = Phase.CLEAR_INPUT;
+        }
+        phaseTicks = 0;
+        return Status.IN_PROGRESS;
+    }
+
+    private Status tickWaitExtractSync(IPlayerContext ctx, StonecutterMenu menu) {
+        int now = countItemInPlayerInv(ctx, activeRecipe.output());
+        int totalProduced = Math.max(0, now - initialOutputCount);
+        int outPerBatch = Math.max(1, activeRecipe.outputCount());
+        if (totalProduced >= targetTotalOutputs) {
+            remainingBatches = 0;
+            phase = Phase.RETURN_LEFTOVER;
+            phaseTicks = 0;
+            return Status.IN_PROGRESS;
+        }
+        int gained = now - outputBeforeExtract;
+        if (gained <= 0 && phaseTicks < 4) {
+            // Wait for server SetSlot sync after QUICK_MOVE before deciding whether more input is needed
+            return Status.IN_PROGRESS;
+        }
+        remainingBatches = Math.max(0, (targetTotalOutputs - totalProduced + outPerBatch - 1) / outPerBatch);
+        if (remainingBatches <= 0) {
+            phase = Phase.RETURN_LEFTOVER;
+        } else if (!menu.hasInputItem()) {
+            phase = Phase.CLEAR_INPUT;
+        } else {
+            phase = Phase.SELECT_RECIPE;
         }
         phaseTicks = 0;
         return Status.IN_PROGRESS;
