@@ -26,8 +26,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.crafting.display.RecipeDisplayId;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -115,5 +117,28 @@ public final class BaritonePlayerController implements IPlayerController {
             return mc.player.blockInteractionRange();
         }
         return IPlayerController.super.getBlockReachDistance();
+    }
+
+    @Override
+    public void attackEntity(Player player, Entity target) {
+        if (mc.gameMode != null && player != null && target != null) {
+            mc.gameMode.attack(player, target);
+            player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
+        }
+    }
+
+    @Override
+    public void releaseUsingItem(Player player) {
+        if (mc.gameMode != null && player != null) {
+            mc.gameMode.releaseUsingItem(player);
+        }
+    }
+
+    @Override
+    public double getEntityReachDistance() {
+        if (mc.player != null && BaritoneAPI.getSettings().useEntityAttributes.value) {
+            return mc.player.entityInteractionRange();
+        }
+        return IPlayerController.super.getEntityReachDistance();
     }
 }

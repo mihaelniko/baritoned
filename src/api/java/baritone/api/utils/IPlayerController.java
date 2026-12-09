@@ -23,6 +23,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.crafting.display.RecipeDisplayId;
@@ -79,5 +80,31 @@ public interface IPlayerController {
 
     default double getBlockReachDistance() {
         return this.getGameType().isCreative() ? 5.0F : BaritoneAPI.getSettings().blockReachDistance.value;
+    }
+
+    /**
+     * Attacks the specified target entity on behalf of {@code player} and swings the main hand.
+     *
+     * @param player The attacking player
+     * @param target The target entity to strike
+     */
+    default void attackEntity(Player player, Entity target) {
+    }
+
+    /**
+     * Releases the currently used item (for example, firing a drawn bow or lowering a raised shield).
+     *
+     * @param player The player currently using an item
+     */
+    default void releaseUsingItem(Player player) {
+    }
+
+    /**
+     * Returns the player's entity interaction/melee reach distance in blocks.
+     *
+     * @return Entity interaction reach distance in blocks
+     */
+    default double getEntityReachDistance() {
+        return 3.0;
     }
 }

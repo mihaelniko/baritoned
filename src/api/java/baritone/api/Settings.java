@@ -2128,6 +2128,114 @@ public final class Settings {
     public final Setting<String> autoCraftMaxToolTier = new Setting<>("iron");
 
     /**
+     * Enable non-disruptive PvE self-defense alongside running goals (#mine, #build, #farm, #explore, #craft, #goto).
+     * Runs as a temporary process that preserves the underlying worker's state and resumes it once threats clear.
+     */
+    public final Setting<Boolean> autoCombat = new Setting<>(false);
+
+    /**
+     * Maximum distance in blocks to engage nearby hostile mobs in self-defense mode.
+     */
+    public final Setting<Double> combatSelfDefenseRadius = new Setting<>(10.0);
+
+    /**
+     * Maximum distance in blocks self-defense may move from where combat began before disengaging back
+     * to the paused worker goal.
+     */
+    public final Setting<Double> combatLeashRadius = new Setting<>(14.0);
+
+    /**
+     * Search radius in blocks for explicit #combat hunt / #fight mode.
+     */
+    public final Setting<Double> combatHuntSearchRadius = new Setting<>(48.0);
+
+    /**
+     * Minimum Minecraft attack strength scale (0.0 to 1.0) required before executing a melee strike.
+     */
+    public final Setting<Float> combatAttackCooldownThreshold = new Setting<>(0.92f);
+
+    /**
+     * Allow safe jump-critical melee strikes when grounded with overhead clearance and no nearby hazards.
+     */
+    public final Setting<Boolean> combatAllowCrits = new Setting<>(true);
+
+    /**
+     * Raise a carried shield against incoming projectiles, swelling creepers, and melee windups during combat.
+     */
+    public final Setting<Boolean> combatUseShield = new Setting<>(true);
+
+    /**
+     * Use a carried bow or crossbow with ballistic lead prediction against aerial, distant, or unreachable hostiles.
+     */
+    public final Setting<Boolean> combatUseRanged = new Setting<>(true);
+
+    /**
+     * Deflect incoming Ghast fireballs and Breeze wind charges back toward their sender when within reach.
+     */
+    public final Setting<Boolean> combatDeflectProjectiles = new Setting<>(true);
+
+    /**
+     * Automatically swap to a carried Mace during falls (&gt;= 1.5 blocks) for smash attacks.
+     */
+    public final Setting<Boolean> combatAllowMaceSmash = new Setting<>(true);
+
+    /**
+     * Health threshold (in HP, max 20) below which CombatProcess executes tactical retreat and healing
+     * before re-engaging.
+     */
+    public final Setting<Float> combatRetreatHealth = new Setting<>(7.0f);
+
+    /**
+     * Eat safe carried food during combat retreat or safe lulls when health or hunger is low
+     * (works even when {@link #humanMode} is disabled).
+     */
+    public final Setting<Boolean> combatAutoEat = new Setting<>(true);
+
+    /**
+     * Passively swap a carried Totem of Undying into the offhand on critical health, predicted fatal falls,
+     * or imminent Creeper blasts without interrupting active pathing.
+     */
+    public final Setting<Boolean> combatAutoTotem = new Setting<>(false);
+
+    /**
+     * Keep a carried Totem of Undying in the offhand permanently while {@link #combatAutoTotem} is enabled.
+     */
+    public final Setting<Boolean> combatKeepTotemInOffhand = new Setting<>(false);
+
+    /**
+     * Health threshold (in HP, max 20) at or below which {@link #combatAutoTotem} immediately equips a Totem.
+     */
+    public final Setting<Float> combatTotemHealthThreshold = new Setting<>(8.0f);
+
+    /**
+     * Passively equip strictly superior armor upgrades from inventory without interrupting pathing,
+     * preserving worn Elytra, Nether Piglin-safe gold armor, and respecting Curse of Binding.
+     */
+    public final Setting<Boolean> combatAutoArmor = new Setting<>(false);
+
+    /**
+     * Preserve at least one Piglin-safe golden armor piece in the Nether when {@link #combatAutoArmor} is active.
+     */
+    public final Setting<Boolean> combatPreserveGoldArmorInNether = new Setting<>(true);
+
+    /**
+     * Collect nearby loot drops from defeated targets in hunt mode (and within 3 blocks in self-defense
+     * when inventory has free slots).
+     */
+    public final Setting<Boolean> combatCollectLoot = new Setting<>(true);
+
+    /**
+     * Maximum ticks without damage progress against a self-defense target before temporarily blacklisting it
+     * and returning control to the paused worker process.
+     */
+    public final Setting<Integer> combatTargetTimeoutTicks = new Setting<>(200);
+
+    /**
+     * Minimum game ticks between passive SurvivalGearBehavior armor or non-urgent offhand inventory swaps.
+     */
+    public final Setting<Integer> combatGearClickDelayTicks = new Setting<>(4);
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;
