@@ -107,4 +107,16 @@ public interface IPlayerController {
     default double getEntityReachDistance() {
         return 3.0;
     }
+
+    /**
+     * Right-clicks / interacts with an entity (for example, boarding a boat/mount or equipping a saddle/harness).
+     *
+     * @param player The interacting player
+     * @param target The target entity
+     * @param hand   The interaction hand
+     * @return The resulting {@link InteractionResult}
+     */
+    default InteractionResult interactEntity(Player player, Entity target, InteractionHand hand) {
+        return InteractionResult.PASS;
+    }
 }

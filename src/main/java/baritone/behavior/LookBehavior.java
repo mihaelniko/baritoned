@@ -255,9 +255,23 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     }
 
     public void pig() {
-        if (this.target != null && this.target.mode != Target.Mode.NONE) {
+        applyRidingRotation();
+    }
+
+    /**
+     * Applies the current tick's resolved yaw and pitch to the local player while riding a vehicle or mount.
+     * Preserves {@link #prevRotation} so {@link PlayerUpdateEvent} ({@code POST}) restores camera rotations
+     * cleanly under {@code freeLook} and updates {@code smoothLook} buffers.
+     * Safe to invoke both before entity ticking (zero-tick-lag mount control) and inside {@code rideTick}.
+     */
+    public void applyRidingRotation() {
+        if (this.target != null && this.target.mode != Target.Mode.NONE && ctx.player() != null) {
+            if (this.prevRotation == null) {
+                this.prevRotation = new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
+            }
             final Rotation actual = resolveTargetRotation();
             ctx.player().setYRot(actual.getYaw());
+            ctx.player().setXRot(actual.getPitch());
         }
     }
 

@@ -21,6 +21,7 @@ import baritone.Baritone;
 import baritone.api.event.events.TickEvent;
 import baritone.api.utils.Helper;
 import baritone.pathing.movement.MlgHelper;
+import baritone.pathing.movement.WindChargePhysics;
 import baritone.utils.ToolSet;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Direction;
@@ -103,7 +104,9 @@ public final class InventoryBehavior extends Behavior implements Helper {
         if (candidates.isEmpty()) {
             for (int i = 1; i < 8; i++) {
                 ItemStack stack = ctx.player().getInventory().getNonEquipmentItems().get(i);
-                if (!disallowedHotbar.test(i) && !MlgHelper.isMlgItem(stack)) {
+                boolean protectWind = (Baritone.settings().allowWindCharge.value || Baritone.settings().allowWindChargeMlg.value)
+                        && WindChargePhysics.isWindChargeItem(stack);
+                if (!disallowedHotbar.test(i) && !MlgHelper.isMlgItem(stack) && !protectWind) {
                     candidates.add(i);
                 }
             }

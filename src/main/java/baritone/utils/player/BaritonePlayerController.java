@@ -34,6 +34,7 @@ import net.minecraft.world.item.crafting.display.RecipeDisplayId;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
 
 
 /**
@@ -140,5 +141,14 @@ public final class BaritonePlayerController implements IPlayerController {
             return mc.player.entityInteractionRange();
         }
         return IPlayerController.super.getEntityReachDistance();
+    }
+
+    @Override
+    public InteractionResult interactEntity(Player player, Entity target, InteractionHand hand) {
+        if (mc.gameMode != null && player != null && target != null && hand != null) {
+            EntityHitResult hit = new EntityHitResult(target, target.getBoundingBox().getCenter());
+            return mc.gameMode.interact(player, target, hit, hand);
+        }
+        return InteractionResult.PASS;
     }
 }

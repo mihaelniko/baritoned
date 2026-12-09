@@ -27,19 +27,21 @@ import net.minecraft.world.level.block.Blocks;
  */
 public enum MlgStrategy {
     /** 100% fall negation, reusable pickup, fails where {@code EnvironmentAttributes.WATER_EVAPORATES} is true. */
-    WATER_BUCKET(Items.WATER_BUCKET, Blocks.WATER, true, false, false, false, true, false, false),
+    WATER_BUCKET(Items.WATER_BUCKET, Blocks.WATER, true, false, false, false, true, false, false, false),
     /** 100% fall negation, reusable pickup, Nether-safe (does not evaporate). */
-    POWDER_SNOW_BUCKET(Items.POWDER_SNOW_BUCKET, Blocks.POWDER_SNOW, true, true, false, false, false, false, false),
+    POWDER_SNOW_BUCKET(Items.POWDER_SNOW_BUCKET, Blocks.POWDER_SNOW, true, true, false, false, false, false, false, false),
     /** 100% fall negation when NOT sneaking ({@code !entity.isSuppressingBounce()}), Nether-safe. */
-    SLIME_BLOCK(Items.SLIME_BLOCK, Blocks.SLIME_BLOCK, false, true, false, true, false, false, false),
+    SLIME_BLOCK(Items.SLIME_BLOCK, Blocks.SLIME_BLOCK, false, true, false, true, false, false, false, false),
     /** 100% fall negation via {@code makeStuckInBlock}, Nether-safe. */
-    COBWEB(Items.COBWEB, Blocks.COBWEB, false, true, false, false, false, false, false),
+    COBWEB(Items.COBWEB, Blocks.COBWEB, false, true, false, false, false, false, false, false),
     /** 100% fall negation as climbable, requires sturdy top landing face, Nether-safe. */
-    TWISTING_VINES(Items.TWISTING_VINES, Blocks.TWISTING_VINES, false, true, false, false, false, true, false),
+    TWISTING_VINES(Items.TWISTING_VINES, Blocks.TWISTING_VINES, false, true, false, false, false, true, false, false),
     /** 100% fall negation when sneaking on impact (enters climbable scaffolding), Nether-safe. */
-    SCAFFOLDING(Items.SCAFFOLDING, Blocks.SCAFFOLDING, false, true, true, false, false, false, false),
+    SCAFFOLDING(Items.SCAFFOLDING, Blocks.SCAFFOLDING, false, true, true, false, false, false, false, false),
+    /** 100% fall negation via MC 26.3 Wind Charge impulse reset right before impact, Nether-safe. */
+    WIND_CHARGE(Items.WIND_CHARGE, null, false, true, false, false, false, false, false, true),
     /** 80% fall-damage reduction ({@code 0.2f} multiplier), capped by {@code maxFallHeightHayBale}, Nether-safe. */
-    HAY_BALE(Items.HAY_BLOCK, Blocks.HAY_BLOCK, false, true, false, false, false, false, true);
+    HAY_BALE(Items.HAY_BLOCK, Blocks.HAY_BLOCK, false, true, false, false, false, false, true, false);
 
     public final Item item;
     public final Block placedBlock;
@@ -50,6 +52,7 @@ public enum MlgStrategy {
     public final boolean forbidsWaterloggableLanding;
     public final boolean requiresSturdyTop;
     public final boolean partialDamageReduction;
+    public final boolean projectileBurst;
 
     MlgStrategy(
             Item item,
@@ -60,7 +63,8 @@ public enum MlgStrategy {
             boolean forbidsSneakOnLanding,
             boolean forbidsWaterloggableLanding,
             boolean requiresSturdyTop,
-            boolean partialDamageReduction
+            boolean partialDamageReduction,
+            boolean projectileBurst
     ) {
         this.item = item;
         this.placedBlock = placedBlock;
@@ -71,5 +75,6 @@ public enum MlgStrategy {
         this.forbidsWaterloggableLanding = forbidsWaterloggableLanding;
         this.requiresSturdyTop = requiresSturdyTop;
         this.partialDamageReduction = partialDamageReduction;
+        this.projectileBurst = projectileBurst;
     }
 }

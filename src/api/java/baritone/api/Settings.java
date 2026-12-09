@@ -2235,6 +2235,98 @@ public final class Settings {
      */
     public final Setting<Integer> combatGearClickDelayTicks = new Setting<>(4);
 
+    // ---- Sub-Project 8: Vehicles, Mounts & Wind-Charge Mobility ----
+
+    /**
+     * Enable Wind Charge vertical ledge climbs (2..windChargeMaxClimbHeight blocks) and long-gap
+     * parkour boosts (5..windChargeMaxGap blocks) in A* pathfinding when carrying wind charges.
+     */
+    public final Setting<Boolean> allowWindCharge = new Setting<>(false);
+
+    /**
+     * Allow Nether-safe Wind Charge fall-damage saves in MovementFall when no higher-priority
+     * reusable bucket or block MLG item is available.
+     */
+    public final Setting<Boolean> allowWindChargeMlg = new Setting<>(true);
+
+    /**
+     * Maximum vertical ledge height in blocks (clamped to 2..6) planned for Wind Charge climbs.
+     */
+    public final Setting<Integer> windChargeMaxClimbHeight = new Setting<>(5);
+
+    /**
+     * Maximum horizontal gap distance in blocks (clamped to 5..7) planned for Wind Charge parkour jumps.
+     */
+    public final Setting<Integer> windChargeMaxGap = new Setting<>(6);
+
+    /**
+     * Minimum number of wind charges kept in inventory reserve before A* stops planning wind-charge jumps.
+     */
+    public final Setting<Integer> windChargeMinReserve = new Setting<>(1);
+
+    /**
+     * Additional tick-cost penalty per Wind Charge jump so A* prefers normal walking or standard parkour when comparable.
+     */
+    public final Setting<Double> windChargeActionPenalty = new Setting<>(10.0);
+
+    /**
+     * Opt-in non-disruptive boat crossing assist (-0.7): automatically places and rides a carried boat
+     * across wide water corridors during active walking goals, then dismounts and reclaims the boat on the far shore.
+     */
+    public final Setting<Boolean> autoBoatOnWater = new Setting<>(false);
+
+    /**
+     * Minimum continuous water distance in blocks toward the active goal before {@link #autoBoatOnWater} launches a boat.
+     */
+    public final Setting<Integer> rideAutoBoatMinWaterRun = new Setting<>(12);
+
+    /**
+     * Automatically break and collect a boat placed by RideProcess after dismounting at shore
+     * (skipped for non-empty chest boats or when inventory has no free slot).
+     */
+    public final Setting<Boolean> ridePickupPlacedBoat = new Setting<>(true);
+
+    /**
+     * Automatically equip a carried Saddle or Harness onto a ready mount before boarding.
+     */
+    public final Setting<Boolean> rideAutoEquipSaddle = new Setting<>(true);
+
+    /**
+     * Search radius in blocks when #ride looks for a nearby mount or boat.
+     */
+    public final Setting<Double> rideMountSearchRadius = new Setting<>(32.0);
+
+    /**
+     * Allow Camels to use horizontal dashes across gaps and open straightaways while ridden.
+     */
+    public final Setting<Boolean> rideUseCamelDash = new Setting<>(true);
+
+    /**
+     * Allow Nautiluses to use underwater dash boosts along straight submerged corridors.
+     */
+    public final Setting<Boolean> rideUseNautilusDash = new Setting<>(true);
+
+    /**
+     * Right-click Carrot or Warped Fungus on a Stick to boost Pigs and Striders (respecting itemSaver).
+     */
+    public final Setting<Boolean> rideUseItemSteerBoost = new Setting<>(true);
+
+    /**
+     * Automatically dismount when an explicit #ride goto trip reaches its destination
+     * (autonomous {@link #autoBoatOnWater} always dismounts on shore).
+     */
+    public final Setting<Boolean> rideDismountOnArrival = new Setting<>(false);
+
+    /**
+     * Decelerate boats ahead of sharp corners on Ice, Packed Ice, and Blue Ice highways.
+     */
+    public final Setting<Boolean> rideIceCornerSlowdown = new Setting<>(true);
+
+    /**
+     * Periodic mounted route refresh interval in game ticks while traveling to a distant goal.
+     */
+    public final Setting<Integer> rideReplanIntervalTicks = new Setting<>(20);
+
     /**
      * A map of lowercase setting field names to their respective setting
      */

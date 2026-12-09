@@ -34,6 +34,7 @@ import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
 import baritone.pathing.movement.MovementState.MovementTarget;
 import baritone.pathing.movement.PlayerAttributesSnapshot;
+import baritone.pathing.movement.WindChargePhysics;
 import baritone.utils.pathing.MutableMoveResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -181,28 +182,45 @@ public class MovementFall extends Movement {
                     }
                 }
 
-                // Aim accurately at top face center of dest.below() instead of blind pitch 90
-                Vec3 topFaceCenter = new Vec3(dest.x + 0.5, dest.y, dest.z + 0.5);
-                targetRotation = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), topFaceCenter, ctx.playerRotations());
-                urgentRotation = true;
-
-                boolean interactiveBelow = MovementHelper.isInteractiveBlock(belowState);
-                if (activeStrategy.requiresSneakOnLanding) {
-                    state.setInput(Input.SNEAK, true);
-                } else if (interactiveBelow && !activeStrategy.forbidsSneakOnLanding) {
-                    state.setInput(Input.SNEAK, true);
-                } else if (activeStrategy.forbidsSneakOnLanding) {
-                    // SlimeBlock ONLY negates fall damage when !isSuppressingBounce() (not sneaking)
-                    state.setInput(Input.SNEAK, false);
-                }
-
-                if (ctx.isLookingAt(dest) || ctx.isLookingAt(dest.below())) {
-                    if (interactiveBelow && activeStrategy.forbidsSneakOnLanding) {
-                        state.setInput(Input.SNEAK, true);
+                if (activeStrategy.projectileBurst) {
+                    // Wind Charge MLG: aim straight down and throw in lead-compensated burst window before impact
+                    targetRotation = new Rotation(ctx.player().getYRot(), 89.5f);
+                    urgentRotation = true;
+                    boolean onCooldown = ctx.player().getCooldowns().isOnCooldown(
+                            mlgSlot.hand() == InteractionHand.OFF_HAND
+                                    ? ctx.player().getOffhandItem()
+                                    : ctx.player().getInventory().getItem(mlgSlot.hotbarSlot())
+                    );
+                    if (!placedMlg && WindChargePhysics.shouldTriggerMlgBurst(
+                            distAboveDest, ctx.player().getDeltaMovement().y, onCooldown)) {
+                        ctx.playerController().processRightClick(ctx.player(), ctx.world(), mlgSlot.hand());
+                        placedMlg = true;
+                        placedStrategy = activeStrategy;
                     }
-                    state.setInput(Input.CLICK_RIGHT, true);
-                    placedMlg = true;
-                    placedStrategy = activeStrategy;
+                } else {
+                    // Aim accurately at top face center of dest.below() instead of blind pitch 90
+                    Vec3 topFaceCenter = new Vec3(dest.x + 0.5, dest.y, dest.z + 0.5);
+                    targetRotation = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), topFaceCenter, ctx.playerRotations());
+                    urgentRotation = true;
+
+                    boolean interactiveBelow = MovementHelper.isInteractiveBlock(belowState);
+                    if (activeStrategy.requiresSneakOnLanding) {
+                        state.setInput(Input.SNEAK, true);
+                    } else if (interactiveBelow && !activeStrategy.forbidsSneakOnLanding) {
+                        state.setInput(Input.SNEAK, true);
+                    } else if (activeStrategy.forbidsSneakOnLanding) {
+                        // SlimeBlock ONLY negates fall damage when !isSuppressingBounce() (not sneaking)
+                        state.setInput(Input.SNEAK, false);
+                    }
+
+                    if (ctx.isLookingAt(dest) || ctx.isLookingAt(dest.below())) {
+                        if (interactiveBelow && activeStrategy.forbidsSneakOnLanding) {
+                            state.setInput(Input.SNEAK, true);
+                        }
+                        state.setInput(Input.CLICK_RIGHT, true);
+                        placedMlg = true;
+                        placedStrategy = activeStrategy;
+                    }
                 }
             }
         } else if (activeStrategy != null) {

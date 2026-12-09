@@ -126,6 +126,11 @@ public class PathingControlManager implements IPathingControlManager {
     }
 
     private void postTick() {
+        // Apply pending look rotations before ClientLevel.tickEntities() runs vehicle.tick() so 2D/3D
+        // ridden mounts (Horse, Camel, Strider, Pig, HappyGhast, Nautilus) receive zero-tick-lag yaw & pitch.
+        if (baritone.getPlayerContext().player() != null && baritone.getPlayerContext().player().isPassenger()) {
+            baritone.getLookBehavior().applyRidingRotation();
+        }
         // if we did this in pretick, it would suck
         // we use the time between ticks as calculation time
         // therefore, we only cancel and recalculate after the tick for the current path has executed

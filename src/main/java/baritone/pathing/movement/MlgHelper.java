@@ -17,6 +17,7 @@
 
 package baritone.pathing.movement;
 
+import baritone.Baritone;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -102,6 +103,9 @@ public final class MlgHelper {
         }
         if (strategy == MlgStrategy.WATER_BUCKET) {
             return allowWaterBucket && !waterEvaporates;
+        }
+        if (strategy == MlgStrategy.WIND_CHARGE) {
+            return allowMultiMlg && Baritone.settings().allowWindChargeMlg.value;
         }
         return allowMultiMlg && (strategy.worksWhenWaterEvaporates || !waterEvaporates);
     }
