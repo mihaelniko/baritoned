@@ -137,6 +137,50 @@ public final class SupplyPlanner {
     }
 
     /**
+     * Aggregates all known available storage stock across carried shulker boxes (when
+     * {@code allowShulkers} is {@code true}) and non-exhausted cached world containers within
+     * {@code maxContainerDistance} blocks of {@code playerPos}.
+     */
+    public Map<Item, Integer> aggregateAvailableStock(
+            List<ItemStack> playerInventory,
+            BlockPos playerPos,
+            double maxContainerDistance,
+            boolean allowShulkers
+    ) {
+        Map<Item, Integer> totals = new LinkedHashMap<>();
+        if (allowShulkers && playerInventory != null) {
+            int limit = Math.min(36, playerInventory.size());
+            for (int i = 0; i < limit; i++) {
+                ItemStack stack = playerInventory.get(i);
+                if (!isShulkerBox(stack)) {
+                    continue;
+                }
+                for (Map.Entry<Item, Integer> e : inspectShulkerContents(stack).entrySet()) {
+                    if (e.getValue() > 0) {
+                        totals.merge(e.getKey(), e.getValue(), Integer::sum);
+                    }
+                }
+            }
+        }
+        double maxDistSq = maxContainerDistance > 0.0 ? maxContainerDistance * maxContainerDistance : Double.POSITIVE_INFINITY;
+        for (Map.Entry<BlockPos, Map<Item, Integer>> entry : knownContainers.entrySet()) {
+            BlockPos pos = entry.getKey();
+            if (exhaustedContainers.contains(pos)) {
+                continue;
+            }
+            if (playerPos != null && Double.isFinite(maxDistSq) && pos.distSqr(playerPos) > maxDistSq) {
+                continue;
+            }
+            for (Map.Entry<Item, Integer> itemEntry : entry.getValue().entrySet()) {
+                if (itemEntry.getValue() > 0) {
+                    totals.merge(itemEntry.getKey(), itemEntry.getValue(), Integer::sum);
+                }
+            }
+        }
+        return totals;
+    }
+
+    /**
      * Selects the best restock source in priority order:
      * <ol>
      *     <li>Carried shulker box with highest matching item count (if {@code allowShulkers})</li>

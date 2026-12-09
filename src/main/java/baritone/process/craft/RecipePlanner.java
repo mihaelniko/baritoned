@@ -129,7 +129,7 @@ public final class RecipePlanner {
             private boolean allowStorage = false;
             private int maxDepth = DEFAULT_MAX_DEPTH;
             private ToolTier bestAvailablePickaxeTier = ToolTier.NONE;
-            private GatherSourceLookup gatherSources = GatherSourceLookup.NONE;
+            private GatherSourceLookup gatherSources = GatherSourceRegistry.INSTANCE;
             private boolean consumeExistingTarget = true;
             private EnumSet<RecipeKind> allowedTopLevelKinds = null;
 
