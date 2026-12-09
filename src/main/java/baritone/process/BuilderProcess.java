@@ -100,6 +100,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
     private SchematicSectionTracker sectionTracker;
     private Map<Item, Integer> lastMissingItems = Collections.emptyMap();
     private boolean supplyAttemptedForMissing;
+    private boolean craftAttemptedForMissing;
 
     public BuilderProcess(Baritone baritone) {
         super(baritone);
@@ -190,10 +191,12 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         this.sectionTracker = new SchematicSectionTracker(this.origin, this.schematic.widthX(), this.schematic.heightY(), this.schematic.lengthZ());
         this.lastMissingItems = Collections.emptyMap();
         this.supplyAttemptedForMissing = false;
+        this.craftAttemptedForMissing = false;
     }
 
     public void resume() {
         paused = false;
+        craftAttemptedForMissing = false;
     }
 
     public void pause() {
@@ -491,6 +494,13 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         if (paused) {
             return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
         }
+        if (recursions == 0
+                && Baritone.settings().autoCraftTools.value
+                && baritone.getCraftProcess() != null) {
+            if (baritone.getCraftProcess().pollBuilderToolReplacement()) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
+        }
         if (Baritone.settings().buildInLayers.value) {
             if (realSchematic == null) {
                 realSchematic = schematic;
@@ -652,6 +662,16 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                         return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
                     }
                 }
+                if (Baritone.settings().autoCraftMissing.value
+                        && !craftAttemptedForMissing
+                        && !lastMissingItems.isEmpty()
+                        && baritone.getCraftProcess() != null) {
+                    craftAttemptedForMissing = true;
+                    if (baritone.getCraftProcess().requestCraftMissing(lastMissingItems)) {
+                        logDirect("Requesting automatic crafting for missing materials...");
+                        return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+                    }
+                }
                 if (Baritone.settings().skipFailedLayers.value && Baritone.settings().buildInLayers.value && layer * Baritone.settings().layerHeight.value < realSchematic.heightY()) {
                     logDirect("Skipping layer that I cannot construct! Layer #" + layer);
                     layer++;
@@ -666,6 +686,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             }
         }
         supplyAttemptedForMissing = false;
+        craftAttemptedForMissing = false;
         return new PathingCommandContext(goal, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH, bcc);
     }
 
@@ -1148,6 +1169,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         sectionTracker = null;
         lastMissingItems = Collections.emptyMap();
         supplyAttemptedForMissing = false;
+        craftAttemptedForMissing = false;
         name = null;
         schematic = null;
         realSchematic = null;

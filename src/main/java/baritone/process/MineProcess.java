@@ -20,6 +20,7 @@ package baritone.process;
 import baritone.Baritone;
 import baritone.api.BaritoneAPI;
 import baritone.api.pathing.goals.*;
+import baritone.api.process.ICraftProcess;
 import baritone.api.process.IMineProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
@@ -139,6 +140,12 @@ public final class MineProcess extends BaritoneProcessHelper implements IMinePro
             keep.add(Items.POWDER_SNOW_BUCKET);
             keep.add(Items.COBBLESTONE);
             baritone.getSupplyProcess().requestOffload(keep);
+        }
+
+        if (Baritone.settings().autoCraftTools.value
+                && baritone.getCraftProcess() != null
+                && baritone.getCraftProcess().pollToolReplacement(ICraftProcess.ToolKind.PICKAXE)) {
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
         updateLoucaSystem();

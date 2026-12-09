@@ -2061,6 +2061,73 @@ public final class Settings {
     public final Setting<Boolean> rexploreMineVisibleOres = new Setting<>(true);
 
     /**
+     * When true, #craft, #smelt, and autonomous crafting hooks automatically gather missing raw blocks
+     * from the world if inventory and storage lack them. When false, fail fast and report missing materials.
+     */
+    public final Setting<Boolean> craftAutoGather = new Setting<>(false);
+
+    /**
+     * Allow placing a carried or freshly crafted Crafting Table, Furnace, or Stonecutter if none is found nearby.
+     */
+    public final Setting<Boolean> craftAllowPlaceWorkstations = new Setting<>(true);
+
+    /**
+     * Break and collect temporary workstations placed by CraftProcess once the plan completes or is cancelled
+     * (skipped if a furnace still contains items or inventory has no free slot).
+     */
+    public final Setting<Boolean> craftPickupPlacedWorkstations = new Setting<>(true);
+
+    /**
+     * Horizontal block radius to search for existing workstations via FasterWorldScanner.
+     */
+    public final Setting<Integer> craftWorkstationSearchRadius = new Setting<>(32);
+
+    /**
+     * Maximum number of furnaces to load and poll in parallel during smelting.
+     */
+    public final Setting<Integer> craftMaxParallelFurnaces = new Setting<>(4);
+
+    /**
+     * Minimum game ticks between container windowClick operations during crafting, stonecutting, and smelting.
+     */
+    public final Setting<Integer> craftClickDelayTicks = new Setting<>(1);
+
+    /**
+     * Attempt IPlayerController.placeRecipe when a matching unlocked RecipeDisplayId exists in ClientRecipeBook,
+     * falling back to deterministic manual grid clicking if the result slot does not populate within 3 ticks.
+     */
+    public final Setting<Boolean> craftUseRecipeBookFastPath = new Setting<>(true);
+
+    /**
+     * Hard timeout in seconds per gather target when {@link #craftAutoGather} is active.
+     */
+    public final Setting<Integer> craftGatherTimeoutSeconds = new Setting<>(120);
+
+    /**
+     * Opt-in hook allowing BuilderProcess to automatically craft, smelt, or stonecut missing schematic materials
+     * when inventory (and SupplyProcess, if enabled) cannot supply them.
+     */
+    public final Setting<Boolean> autoCraftMissing = new Setting<>(false);
+
+    /**
+     * Opt-in hook allowing active MineProcess, BuilderProcess, FarmProcess, and RealisticExplorerProcess runs
+     * to craft replacement tools when a required tool is missing or nearly broken.
+     */
+    public final Setting<Boolean> autoCraftTools = new Setting<>(false);
+
+    /**
+     * Remaining uses at or below which {@link #autoCraftTools} triggers replacement (ignored when a healthy spare
+     * tool of that kind is already in inventory).
+     */
+    public final Setting<Integer> autoCraftToolDurabilityThreshold = new Setting<>(5);
+
+    /**
+     * Maximum tool material tier ("wood", "stone", "copper", "iron", "diamond") that {@link #autoCraftTools}
+     * may spend from inventory or storage without explicit user request.
+     */
+    public final Setting<String> autoCraftMaxToolTier = new Setting<>("iron");
+
+    /**
      * A map of lowercase setting field names to their respective setting
      */
     public final Map<String, Setting<?>> byLowerName;

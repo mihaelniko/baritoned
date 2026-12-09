@@ -101,6 +101,7 @@ public class Baritone implements IBaritone {
     private final IElytraProcess elytraProcess;
     private final SupplyProcess supplyProcess;
     private final RealisticExplorerProcess realisticExplorerProcess;
+    private final CraftProcess craftProcess;
 
     private final PathingControlManager pathingControlManager;
     private final SelectionManager selectionManager;
@@ -146,6 +147,7 @@ public class Baritone implements IBaritone {
             this.elytraProcess           = this.registerProcess(ElytraProcess::create);
             this.supplyProcess           = this.registerProcess(SupplyProcess::new);
             this.realisticExplorerProcess = this.registerProcess(RealisticExplorerProcess::new);
+            this.craftProcess            = this.registerProcess(CraftProcess::new);
             this.registerProcess(SafetyRetreatProcess::new);
             this.registerProcess(AutoEatProcess::new);
             this.registerProcess(AutoTorchProcess::new);
@@ -274,6 +276,11 @@ public class Baritone implements IBaritone {
     @Override
     public RealisticExplorerProcess getRealisticExplorerProcess() {
         return this.realisticExplorerProcess;
+    }
+
+    @Override
+    public CraftProcess getCraftProcess() {
+        return this.craftProcess;
     }
 
     @Override

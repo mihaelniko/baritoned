@@ -111,6 +111,14 @@ public interface IBaritone {
     }
 
     /**
+     * @return The {@link ICraftProcess} instance, or {@code null} if unavailable
+     * @see ICraftProcess
+     */
+    default ICraftProcess getCraftProcess() {
+        return null;
+    }
+
+    /**
      * @return The {@link IWorldProvider} instance
      * @see IWorldProvider
      */

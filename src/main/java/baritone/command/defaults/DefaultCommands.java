@@ -72,7 +72,9 @@ public final class DefaultCommands {
                 new SupplyCommand(baritone),
                 new MacroCommand(baritone),
                 new HumanCommand(baritone),
-                new RexploreCommand(baritone)
+                new RexploreCommand(baritone),
+                new CraftCommand(baritone),
+                new SmeltCommand(baritone)
         ));
         ExecutionControlCommands prc = new ExecutionControlCommands(baritone);
         commands.add(prc.pauseCommand);

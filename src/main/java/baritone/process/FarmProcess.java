@@ -24,6 +24,7 @@ import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalGetToBlock;
 import baritone.api.pathing.movement.ActionCosts;
+import baritone.api.process.ICraftProcess;
 import baritone.api.process.IFarmProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
@@ -35,6 +36,7 @@ import baritone.api.utils.RotationUtils;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.MovementHelper;
+import baritone.process.craft.ToolReplacementMonitor;
 import baritone.process.farm.FarmCropHelper;
 import baritone.process.supply.SupplyPlanner;
 import baritone.utils.BaritoneProcessHelper;
@@ -236,6 +238,20 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             keep.add(Items.COCOA_BEANS);
             keep.add(Items.BONE_MEAL);
             baritone.getSupplyProcess().requestOffload(keep);
+        }
+
+        if (Baritone.settings().autoCraftTools.value && baritone.getCraftProcess() != null) {
+            if (baritone.getCraftProcess().pollToolReplacement(ICraftProcess.ToolKind.HOE)) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
+            if (farmTrees
+                    && !ToolReplacementMonitor.hasHealthyTool(
+                            ctx.player().getInventory().getNonEquipmentItems(),
+                            ICraftProcess.ToolKind.AXE,
+                            Baritone.settings().autoCraftToolDurabilityThreshold.value)
+                    && baritone.getCraftProcess().pollToolReplacement(ICraftProcess.ToolKind.AXE)) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
         }
 
         if (Baritone.settings().mineGoalUpdateInterval.value != 0

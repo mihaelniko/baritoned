@@ -22,6 +22,7 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
 import baritone.api.pathing.goals.GoalTwoBlocks;
+import baritone.api.process.ICraftProcess;
 import baritone.api.process.IRealisticExplorerProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
@@ -101,6 +102,12 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         if (mode == null || ctx.player() == null || ctx.world() == null) {
             return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+
+        if (Baritone.settings().autoCraftTools.value
+                && baritone.getCraftProcess() != null
+                && baritone.getCraftProcess().pollToolReplacement(ICraftProcess.ToolKind.PICKAXE)) {
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
         BetterBlockPos feet = ctx.playerFeet();
