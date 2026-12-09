@@ -102,6 +102,7 @@ public class Baritone implements IBaritone {
     private final SupplyProcess supplyProcess;
     private final RealisticExplorerProcess realisticExplorerProcess;
     private final CraftProcess craftProcess;
+    private final CombatProcess combatProcess;
 
     private final PathingControlManager pathingControlManager;
     private final SelectionManager selectionManager;
@@ -132,6 +133,7 @@ public class Baritone implements IBaritone {
             this.inventoryBehavior    = this.registerBehavior(InventoryBehavior::new);
             this.inputOverrideHandler = this.registerBehavior(InputOverrideHandler::new);
             this.registerBehavior(WaypointBehavior::new);
+            this.registerBehavior(SurvivalGearBehavior::new);
         }
 
         this.pathingControlManager = new PathingControlManager(this);
@@ -148,6 +150,7 @@ public class Baritone implements IBaritone {
             this.supplyProcess           = this.registerProcess(SupplyProcess::new);
             this.realisticExplorerProcess = this.registerProcess(RealisticExplorerProcess::new);
             this.craftProcess            = this.registerProcess(CraftProcess::new);
+            this.combatProcess           = this.registerProcess(CombatProcess::new);
             this.registerProcess(SafetyRetreatProcess::new);
             this.registerProcess(AutoEatProcess::new);
             this.registerProcess(AutoTorchProcess::new);
@@ -281,6 +284,11 @@ public class Baritone implements IBaritone {
     @Override
     public CraftProcess getCraftProcess() {
         return this.craftProcess;
+    }
+
+    @Override
+    public CombatProcess getCombatProcess() {
+        return this.combatProcess;
     }
 
     @Override

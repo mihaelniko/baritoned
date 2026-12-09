@@ -31,8 +31,11 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.creaking.Creaking;
 import net.minecraft.world.entity.monster.spider.Spider;
+import net.minecraft.world.entity.monster.warden.Warden;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import baritone.process.combat.WeaponSelector;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.Vec3;
 
@@ -115,6 +118,28 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
         return Optional.of(avoid);
     }
 
+    /**
+     * Pure coordination rule between {@link SafetyRetreatProcess} ({@code -0.1}) and
+     * {@link baritone.process.CombatProcess} ({@code -0.15}): when active PvE self-defense is
+     * enabled and the player is healthy with no unkillable threat or unshielded point-blank
+     * exploding Creeper, yield to {@code CombatProcess} so the two reflexes never fight each other.
+     */
+    public static boolean shouldYieldToCombatDefense(
+            boolean combatDefenseActive,
+            float health,
+            float retreatHealthThreshold,
+            boolean hasUnkillableThreat,
+            boolean hasUnshieldedCloseCreeper
+    ) {
+        if (!combatDefenseActive) {
+            return false;
+        }
+        if (health <= retreatHealthThreshold) {
+            return false;
+        }
+        return !hasUnkillableThreat && !hasUnshieldedCloseCreeper;
+    }
+
     @Override
     public double priority() {
         return PRIORITY;
@@ -139,6 +164,15 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
             return false;
         }
         if (ctx.player() == null || ctx.world() == null) {
+            return false;
+        }
+        if (shouldDeferToActiveCombatDefense()) {
+            if (retreating) {
+                retreating = false;
+                retreatTicks = 0;
+                needsSegmentCleanup = true;
+                return true;
+            }
             return false;
         }
         List<ThreatSample> threats = collectPerceivedThreats();
@@ -244,6 +278,39 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
         vision.pruneStale(now, 80L);
         pruneRememberedThreats(now);
         return result;
+    }
+
+    private boolean shouldDeferToActiveCombatDefense() {
+        boolean combatDefense = baritone != null
+                && baritone.getCombatProcess() != null
+                && baritone.getCombatProcess().isSelfDefenseActive();
+        if (!combatDefense) {
+            return false;
+        }
+        boolean hasUnkillable = false;
+        boolean hasUnshieldedCreeper = false;
+        boolean holdingShield = WeaponSelector.isShield(ctx.player().getOffhandItem())
+                || WeaponSelector.isShield(ctx.player().getMainHandItem());
+        for (Entity e : ctx.entities()) {
+            if (!e.isAlive()) {
+                continue;
+            }
+            double distSq = e.distanceToSqr(ctx.player());
+            if ((e instanceof Warden || e instanceof Creaking) && distSq <= 16.0 * 16.0) {
+                hasUnkillable = true;
+            } else if (e instanceof Creeper c && distSq <= 4.0 * 4.0
+                    && (c.getSwellDir() > 0 || c.getSwelling(0.0f) > 0.25f)
+                    && !holdingShield) {
+                hasUnshieldedCreeper = true;
+            }
+        }
+        return shouldYieldToCombatDefense(
+                true,
+                ctx.player().getHealth(),
+                Baritone.settings().humanRetreatHealthThreshold.value,
+                hasUnkillable,
+                hasUnshieldedCreeper
+        );
     }
 
     private void pruneRememberedThreats(long now) {

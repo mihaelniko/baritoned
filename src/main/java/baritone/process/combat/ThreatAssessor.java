@@ -20,8 +20,8 @@ package baritone.process.combat;
 import baritone.Baritone;
 import baritone.behavior.human.HumanVision;
 import it.unimi.dsi.fastutil.ints.Int2LongMap;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.level.Level;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.EntityTypeTags;
 import net.minecraft.tags.ItemTags;
@@ -250,7 +250,7 @@ public final class ThreatAssessor {
     public static Optional<TargetSnapshot> buildSnapshot(
             LivingEntity entity,
             LocalPlayer player,
-            ClientLevel level,
+            Level level,
             boolean recentlyDamagedPlayer,
             HumanVision humanVision,
             long gameTime

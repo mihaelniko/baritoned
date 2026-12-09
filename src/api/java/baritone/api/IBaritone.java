@@ -119,6 +119,14 @@ public interface IBaritone {
     }
 
     /**
+     * @return The {@link ICombatProcess} instance, or {@code null} if unavailable
+     * @see ICombatProcess
+     */
+    default ICombatProcess getCombatProcess() {
+        return null;
+    }
+
+    /**
      * @return The {@link IWorldProvider} instance
      * @see IWorldProvider
      */
