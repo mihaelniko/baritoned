@@ -91,6 +91,32 @@ public interface ICraftProcess extends IBaritoneProcess {
     boolean requestToolReplacement(ToolKind kind);
 
     /**
+     * Request autonomous temporary-mode ({@code -0.6}) production of {@code count} fresh units of
+     * {@code item} without cancelling an active primary worker process (such as {@code #diamondloop}).
+     *
+     * @param item        The desired output item
+     * @param count       The positive quantity to produce
+     * @param allowGather Whether raw world gathering is permitted (pass {@code false} for strict {@code #human} mode)
+     * @return {@code true} if a valid plan was scheduled; {@code false} if busy or planning failed
+     */
+    default boolean requestAutonomousCraft(Item item, int count, boolean allowGather) {
+        return false;
+    }
+
+    /**
+     * Request autonomous temporary-mode ({@code -0.6}) smelting of {@code count} units without
+     * cancelling an active primary worker process. Accepts either a smeltable input item or output item.
+     *
+     * @param itemOrInput The smeltable input item or smelting output item
+     * @param count       The positive quantity to smelt
+     * @param allowGather Whether raw world gathering is permitted (pass {@code false} for strict {@code #human} mode)
+     * @return {@code true} if a valid smelting plan was scheduled; {@code false} if busy or planning failed
+     */
+    default boolean requestAutonomousSmelt(Item itemOrInput, int count, boolean allowGather) {
+        return false;
+    }
+
+    /**
      * Returns whether this process is currently executing a crafting, smelting, gathering, or
      * workstation-reclamation task.
      *

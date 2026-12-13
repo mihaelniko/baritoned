@@ -182,6 +182,12 @@ public final class CombatTactics {
             }
         }
 
+        // 3b. Active starvation during combat (food <= 4 disables sprinting and deals damage):
+        //     eat immediately whenever threat spacing is safe.
+        if (combatAutoEat && hasSafeFood && foodLevel <= 4 && nearestThreatDist >= SAFE_EAT_DISTANCE) {
+            return Tactic.COMBAT_EAT;
+        }
+
         // 4. Primary target tactics
         if (primaryTarget != null) {
             // Swelling Creeper within blast danger -> kite away immediately!

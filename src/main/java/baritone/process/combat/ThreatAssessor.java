@@ -228,7 +228,10 @@ public final class ThreatAssessor {
      */
     public static boolean isAimingRangedAttack(LivingEntity entity) {
         if (entity instanceof AbstractSkeleton skel) {
-            return skel.isAggressive() && (skel.isUsingItem() || skel.getMainHandItem().is(Items.BOW));
+            // Skeletons release their arrow at 20 ticks of bow draw and then wait 20-40 ticks
+            // before drawing again. Only raise the shield when a shot is actually imminent
+            // (ticksUsingItem >= 12) so we close distance at full speed and melee during reloads.
+            return skel.isUsingItem() && skel.getTicksUsingItem() >= 12;
         }
         if (entity instanceof Pillager pillager) {
             return pillager.isChargingCrossbow()

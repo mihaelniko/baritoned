@@ -104,6 +104,7 @@ public class Baritone implements IBaritone {
     private final CraftProcess craftProcess;
     private final CombatProcess combatProcess;
     private final RideProcess rideProcess;
+    private final DiamondLoopProcess diamondLoopProcess;
 
     private final PathingControlManager pathingControlManager;
     private final SelectionManager selectionManager;
@@ -153,6 +154,7 @@ public class Baritone implements IBaritone {
             this.craftProcess            = this.registerProcess(CraftProcess::new);
             this.combatProcess           = this.registerProcess(CombatProcess::new);
             this.rideProcess             = this.registerProcess(RideProcess::new);
+            this.diamondLoopProcess      = this.registerProcess(DiamondLoopProcess::new);
             this.registerProcess(SafetyRetreatProcess::new);
             this.registerProcess(AutoEatProcess::new);
             this.registerProcess(AutoTorchProcess::new);
@@ -296,6 +298,11 @@ public class Baritone implements IBaritone {
     @Override
     public RideProcess getRideProcess() {
         return this.rideProcess;
+    }
+
+    @Override
+    public DiamondLoopProcess getDiamondLoopProcess() {
+        return this.diamondLoopProcess;
     }
 
     @Override

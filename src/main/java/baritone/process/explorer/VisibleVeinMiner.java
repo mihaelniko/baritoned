@@ -100,12 +100,40 @@ public final class VisibleVeinMiner {
             int reactionDelayTicks,
             LightSampler lightSampler
     ) {
-        if (bsi == null || playerFeet == null) {
+        return updateSpottedVein(
+                bsi, playerFeet, lookRot, currentTick, radius, fovDeg, minLight,
+                hasNightVision, reactionDelayTicks, lightSampler, VALUABLE_ORES, Collections.emptyMap(), false
+        );
+    }
+
+    /**
+     * Configurable visible-ore scanner supporting allowed-ore filtering (e.g. pickaxe harvest tier),
+     * per-block priority weights (e.g. prioritizing diamonds over iron/coal), and lava-adjacent safety checks.
+     */
+    public List<BlockPos> updateSpottedVein(
+            BlockStateInterface bsi,
+            BlockPos playerFeet,
+            Rotation lookRot,
+            long currentTick,
+            int radius,
+            double fovDeg,
+            int minLight,
+            boolean hasNightVision,
+            int reactionDelayTicks,
+            LightSampler lightSampler,
+            Set<Block> allowedOres,
+            Map<Block, Integer> orePriorities,
+            boolean avoidLavaAdjacent
+    ) {
+        if (bsi == null || playerFeet == null || allowedOres == null || allowedOres.isEmpty()) {
+            activeVein.clear();
             return Collections.emptyList();
         }
 
-        // Remove already mined or blacklisted blocks from active vein
-        activeVein.removeIf(p -> blacklistedOres.contains(p.asLong()) || !VALUABLE_ORES.contains(bsi.get0(p).getBlock()));
+        // Remove already mined, blacklisted, disallowed, or lava-endangered blocks from active vein
+        activeVein.removeIf(p -> blacklistedOres.contains(p.asLong())
+                || !allowedOres.contains(bsi.get0(p).getBlock())
+                || (avoidLavaAdjacent && isLavaAdjacentOrBelow(bsi, p)));
 
         Vec3 eye = new Vec3(playerFeet.getX() + 0.5, playerFeet.getY() + 1.62, playerFeet.getZ() + 0.5);
         int r = Math.max(4, Math.min(14, radius));
@@ -122,7 +150,7 @@ public final class VisibleVeinMiner {
                     int y = playerFeet.getY() + dy;
                     int z = playerFeet.getZ() + dz;
                     Block block = bsi.get0(x, y, z).getBlock();
-                    if (!VALUABLE_ORES.contains(block)) {
+                    if (!allowedOres.contains(block)) {
                         continue;
                     }
                     long key = BlockPos.asLong(x, y, z);
@@ -130,6 +158,9 @@ public final class VisibleVeinMiner {
                         continue;
                     }
                     BlockPos pos = new BlockPos(x, y, z);
+                    if (avoidLavaAdjacent && isLavaAdjacentOrBelow(bsi, pos)) {
+                        continue;
+                    }
                     allNearbyOres.add(pos);
 
                     // Must have at least one exposed face (adjacent air or non-occluding block)
@@ -145,15 +176,47 @@ public final class VisibleVeinMiner {
         }
         vision.pruneStale(currentTick, 100L);
 
-        if (activeVein.isEmpty() && !newlyReacted.isEmpty()) {
-            BlockPos nearest = newlyReacted.stream()
-                    .min(Comparator.comparingDouble(playerFeet::distSqr))
+        if (!newlyReacted.isEmpty()) {
+            BlockPos bestNew = newlyReacted.stream()
+                    .min(Comparator
+                            .comparingInt((BlockPos p) -> -(orePriorities != null
+                                    ? orePriorities.getOrDefault(bsi.get0(p).getBlock(), 0) : 0))
+                            .thenComparingDouble(playerFeet::distSqr))
                     .orElse(newlyReacted.get(0));
-            // Expand the spotted vein naturally across adjacent connected ore blocks
-            List<BlockPos> vein = OreVeinClusterer.extractConnectedVein(nearest, allNearbyOres);
-            activeVein.addAll(vein);
+            if (activeVein.isEmpty()) {
+                List<BlockPos> vein = OreVeinClusterer.extractConnectedVein(bestNew, allNearbyOres);
+                activeVein.addAll(vein);
+            } else if (orePriorities != null && !orePriorities.isEmpty()) {
+                // Allow a higher-priority newly spotted ore (e.g., diamond!) to preempt a lower-priority vein
+                int currentPri = orePriorities.getOrDefault(bsi.get0(activeVein.get(0)).getBlock(), 0);
+                int newPri = orePriorities.getOrDefault(bsi.get0(bestNew).getBlock(), 0);
+                if (newPri > currentPri) {
+                    activeVein.clear();
+                    activeVein.addAll(OreVeinClusterer.extractConnectedVein(bestNew, allNearbyOres));
+                }
+            }
         }
         return getActiveVein();
+    }
+
+    public void blacklistPos(BlockPos pos) {
+        if (pos != null) {
+            blacklistedOres.add(pos.asLong());
+            activeVein.remove(pos);
+        }
+    }
+
+    private static boolean isLavaAdjacentOrBelow(BlockStateInterface bsi, BlockPos pos) {
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        for (Direction d : Direction.values()) {
+            Block adj = bsi.get0(x + d.getStepX(), y + d.getStepY(), z + d.getStepZ()).getBlock();
+            if (adj == Blocks.LAVA) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isAnyExposedFaceVisible(

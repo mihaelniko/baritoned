@@ -22,12 +22,14 @@ import baritone.api.event.events.WorldEvent;
 import baritone.api.event.listener.AbstractGameEventListener;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
+import baritone.process.craft.WorkstationSession;
 import baritone.utils.BaritoneProcessHelper;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -220,6 +222,10 @@ public final class AutoEatProcess extends BaritoneProcessHelper implements Abstr
             stopEating();
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
+        if (!(ctx.player().containerMenu instanceof InventoryMenu)) {
+            WorkstationSession.safeCloseMenu(ctx, ctx.playerController());
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+        }
         int slot = selectBestFoodSlot(
                 ctx.player().getInventory().getNonEquipmentItems(),
                 ctx.player().getOffhandItem(),
@@ -262,10 +268,13 @@ public final class AutoEatProcess extends BaritoneProcessHelper implements Abstr
     }
 
     private void stopEating() {
-        if (holdingUseKey && ctx.minecraft() != null && ctx.minecraft().options != null) {
+        if (holdingUseKey && ctx != null && ctx.minecraft() != null && ctx.minecraft().options != null) {
             ctx.minecraft().options.keyUse.setDown(false);
         }
-        if (previousHotbarSlot >= 0 && previousHotbarSlot < 9 && ctx.player() != null) {
+        if (eating && ctx != null && ctx.player() != null && ctx.player().isUsingItem() && ctx.playerController() != null) {
+            ctx.playerController().releaseUsingItem(ctx.player());
+        }
+        if (previousHotbarSlot >= 0 && previousHotbarSlot < 9 && ctx != null && ctx.player() != null) {
             ctx.player().getInventory().setSelectedSlot(previousHotbarSlot);
         }
         holdingUseKey = false;

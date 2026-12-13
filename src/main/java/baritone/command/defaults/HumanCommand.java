@@ -93,6 +93,8 @@ public class HumanCommand extends Command {
         switch (preset) {
             case "stealth":
                 s.humanMode.value = true;
+                s.freeLook.value = false;
+                s.blockFreeLook.value = false;
                 s.slewRateAiming.value = true;
                 s.slewMaxYawDegPerTick.value = 18.0;
                 s.slewMaxPitchDegPerTick.value = 14.0;
@@ -108,6 +110,8 @@ public class HumanCommand extends Command {
                 return true;
             case "casual":
                 s.humanMode.value = true;
+                s.freeLook.value = false;
+                s.blockFreeLook.value = false;
                 s.slewRateAiming.value = true;
                 s.slewMaxYawDegPerTick.value = 28.0;
                 s.slewMaxPitchDegPerTick.value = 20.0;
@@ -123,6 +127,8 @@ public class HumanCommand extends Command {
                 return true;
             case "cautious":
                 s.humanMode.value = true;
+                s.freeLook.value = false;
+                s.blockFreeLook.value = false;
                 s.slewRateAiming.value = true;
                 s.slewMaxYawDegPerTick.value = 22.0;
                 s.slewMaxPitchDegPerTick.value = 16.0;

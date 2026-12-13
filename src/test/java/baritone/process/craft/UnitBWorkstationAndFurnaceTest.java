@@ -220,6 +220,40 @@ public class UnitBWorkstationAndFurnaceTest {
                 WorkstationSession.canReclaimWorkstation(placedTable, Set.of(furnacePos), invWithSpace));
     }
 
+    @Test
+    public void charcoalSmeltFromLogsConvertsMinimalLogsToPlanksAndNeverQuickMovesFuelSlot() {
+        // 1. Vanilla AbstractFurnaceMenu.quickMoveStack routes dual input+fuel items (e.g. oak_log)
+        //    to INGREDIENT_SLOT (0), never FUEL_SLOT (1), so QUICK_MOVE must be forbidden for FUEL_SLOT.
+        assertFalse("FUEL_SLOT must never use QUICK_MOVE (dual input+fuel logs would land in slot 0!)",
+                FurnaceManager.canUseQuickMoveForSlot(FurnaceManager.FUEL_SLOT));
+        assertTrue("INGREDIENT_SLOT may use QUICK_MOVE for full matching stacks",
+                FurnaceManager.canUseQuickMoveForSlot(FurnaceManager.INGREDIENT_SLOT));
+
+        // 2. Smelting 6x charcoal with 10 oak_log and 0 planks/coal must convert 1 oak_log -> 4 oak_planks
+        //    (1200 ticks) rather than wastefully burning 4 raw oak_log (1200 ticks).
+        RecipePlanner planner = new RecipePlanner(catalog);
+        RecipePlanner.PlanContext ctx = RecipePlanner.PlanContext.builder()
+                .addInventory(Items.OAK_LOG, 10)
+                .addInventory(Items.FURNACE, 1)
+                .allowPlaceWorkstations(true)
+                .allowGather(false)
+                .build();
+        RecipePlanner.PlanResult res = planner.planSmelt(Items.CHARCOAL, 6, ctx);
+        assertTrue("Smelting 6x charcoal from 10 oak_log should succeed: " + res.missing(), res.isSuccess());
+        CraftPlan plan = res.plan();
+        assertEquals("Fuel plan should burn 4 oak_planks instead of 4 raw oak_log",
+                Integer.valueOf(4), plan.fuelPlan().get(Items.OAK_PLANKS));
+        assertNull("Fuel plan must not burn raw oak_log when planks conversion succeeds",
+                plan.fuelPlan().get(Items.OAK_LOG));
+        assertTrue("Plan should prepend 1x oak_planks 2x2 craft before smelting charcoal",
+                plan.steps().size() >= 2
+                        && plan.steps().get(0).type() == CraftStep.Type.CRAFT_2X2
+                        && plan.steps().get(0).recipe().output() == Items.OAK_PLANKS
+                        && plan.steps().get(0).batches() == 1
+                        && plan.steps().get(1).type() == CraftStep.Type.SMELT
+                        && plan.steps().get(1).recipe().output() == Items.CHARCOAL);
+    }
+
     private static List<ItemStack> emptyInv() {
         return new ArrayList<>(Collections.nCopies(36, ItemStack.EMPTY));
     }

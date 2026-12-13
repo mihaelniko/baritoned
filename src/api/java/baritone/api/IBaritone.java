@@ -135,6 +135,14 @@ public interface IBaritone {
     }
 
     /**
+     * @return The {@link IDiamondLoopProcess} instance, or {@code null} if unavailable
+     * @see IDiamondLoopProcess
+     */
+    default IDiamondLoopProcess getDiamondLoopProcess() {
+        return null;
+    }
+
+    /**
      * @return The {@link IWorldProvider} instance
      * @see IWorldProvider
      */

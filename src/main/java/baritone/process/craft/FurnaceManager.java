@@ -93,6 +93,7 @@ public final class FurnaceManager {
         public long estimatedReadyTick;
         public boolean loaded;
         public boolean holdsItems;
+        public int unlitExtractAttempts;
 
         public TrackedFurnace(FurnaceAssignment assignment) {
             this.pos = assignment.pos().immutable();
@@ -133,8 +134,10 @@ public final class FurnaceManager {
     private int clickCooldown;
     private long nextPollTick;
     private int placedFurnacesForBatch;
+    private WorkstationKind placingFurnaceKind;
     private int pendingDepositSlot = -1;
-    private int pendingDepositTargetCount = 0;
+    private int pendingDepositRemaining = 0;
+    private boolean abortedDueToNoFuel = false;
 
     public void start(RecipeEntry recipe, int totalCount) {
         this.activeRecipe = Objects.requireNonNull(recipe, "recipe");
@@ -146,6 +149,10 @@ public final class FurnaceManager {
         this.clickCooldown = 0;
         this.nextPollTick = 0L;
         this.placedFurnacesForBatch = 0;
+        this.placingFurnaceKind = null;
+        this.pendingDepositSlot = -1;
+        this.pendingDepositRemaining = 0;
+        this.abortedDueToNoFuel = false;
         this.busyFurnaces.clear();
     }
 
@@ -160,6 +167,10 @@ public final class FurnaceManager {
         this.currentTargetPos = null;
         this.clickCooldown = 0;
         this.nextPollTick = 0L;
+        this.placingFurnaceKind = null;
+        this.pendingDepositSlot = -1;
+        this.pendingDepositRemaining = 0;
+        this.abortedDueToNoFuel = false;
     }
 
     public boolean hasActiveFurnaces() {
@@ -384,6 +395,7 @@ public final class FurnaceManager {
         List<FurnaceSlotInfo> found = discoverCompatibleFurnaces(ctx, session, searchRadius, activeRecipe.kind());
         if (found.isEmpty()) {
             if (allowPlaceWorkstations && hasAnyPortableFurnace(ctx, activeRecipe.kind())) {
+                placingFurnaceKind = pickPortableFurnaceKind(ctx, activeRecipe.kind());
                 phase = Phase.PLACING_FURNACE;
                 return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
             }
@@ -401,6 +413,7 @@ public final class FurnaceManager {
                 && found.size() < maxParallelFurnaces
                 && placedFurnacesForBatch < maxParallelFurnaces - 1
                 && countInventoryItem(ctx, WorkstationKind.FURNACE.item()) > 0) {
+            placingFurnaceKind = WorkstationKind.FURNACE;
             phase = Phase.PLACING_FURNACE;
             return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
         }
@@ -427,18 +440,25 @@ public final class FurnaceManager {
             WorkstationSession session,
             boolean isSafeToCancel
     ) {
-        WorkstationKind toPlace = pickPortableFurnaceKind(ctx, activeRecipe.kind());
-        if (toPlace == null) {
+        // Keep the chosen placingFurnaceKind across the placement tick so that after the last carried
+        // furnace item leaves the inventory on right-click, tickPlaceWorkstation still runs on the next
+        // tick to detect the placed block and record it for reclamation!
+        if (placingFurnaceKind == null) {
+            placingFurnaceKind = pickPortableFurnaceKind(ctx, activeRecipe.kind());
+        }
+        if (placingFurnaceKind == null) {
             phase = Phase.DISCOVERING;
             return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
         }
-        WorkstationSession.StepResult res = session.tickPlaceWorkstation(baritone, ctx, toPlace, isSafeToCancel);
+        WorkstationSession.StepResult res = session.tickPlaceWorkstation(baritone, ctx, placingFurnaceKind, isSafeToCancel);
         if (res.status() == WorkstationSession.Status.READY) {
+            placingFurnaceKind = null;
             placedFurnacesForBatch++;
             phase = Phase.DISCOVERING;
             return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
         }
         if (res.status() == WorkstationSession.Status.FAILED) {
+            placingFurnaceKind = null;
             return TickResult.failed();
         }
         return TickResult.inProgress(res.command());
@@ -489,15 +509,18 @@ public final class FurnaceManager {
             if (pendingDepositSlot == INGREDIENT_SLOT || pendingDepositSlot == FUEL_SLOT) {
                 ItemStack inTarget = menu.getSlot(pendingDepositSlot).getItem();
                 int cur = inTarget.isEmpty() ? 0 : inTarget.getCount();
-                int need = pendingDepositTargetCount - cur;
-                if (need > 0 && (inTarget.isEmpty() || inTarget.is(carried.getItem()))) {
+                int space = inTarget.isEmpty()
+                        ? carried.getMaxStackSize()
+                        : (inTarget.is(carried.getItem()) ? Math.max(0, inTarget.getMaxStackSize() - cur) : 0);
+                int need = Math.min(pendingDepositRemaining, space);
+                if (need > 0) {
                     int btn = carried.getCount() <= need ? 0 : 1;
                     int placedCount = btn == 0 ? carried.getCount() : 1;
                     Item carriedItem = carried.getItem();
                     controller.windowClick(menu.containerId, pendingDepositSlot, btn, ContainerInput.PICKUP, ctx.player());
+                    pendingDepositRemaining = Math.max(0, pendingDepositRemaining - placedCount);
                     if (pendingDepositSlot == FUEL_SLOT) {
                         target.depositedFuelTicks += (long) placedCount * FuelCatalog.burnTicks(carriedItem);
-                        pendingDepositTargetCount = Math.max(0, pendingDepositTargetCount - placedCount);
                     }
                     clickCooldown = delay;
                     target.holdsItems = true;
@@ -505,7 +528,7 @@ public final class FurnaceManager {
                 }
             }
             pendingDepositSlot = -1;
-            pendingDepositTargetCount = 0;
+            pendingDepositRemaining = 0;
             int returnSlot = findReturnSlotForStack(menu, carried);
             if (returnSlot >= 0) {
                 controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
@@ -514,7 +537,7 @@ public final class FurnaceManager {
             }
         }
         pendingDepositSlot = -1;
-        pendingDepositTargetCount = 0;
+        pendingDepositRemaining = 0;
 
         // 1. Check slot 2 (result) & slot 0 (ingredient) for interference
         ItemStack existingResult = menu.getSlot(RESULT_SLOT).getItem();
@@ -551,7 +574,7 @@ public final class FurnaceManager {
         if (needIn > 0) {
             int invSlot = findMatchingInvSlot(menu, inputSpec, existingInput.isEmpty() ? null : existingInput.getItem());
             if (invSlot >= 0) {
-                beginThrottledTransfer(ctx, controller, menu, invSlot, INGREDIENT_SLOT, desiredIn, needIn);
+                beginThrottledTransfer(ctx, controller, menu, invSlot, INGREDIENT_SLOT, needIn);
                 clickCooldown = delay;
                 target.holdsItems = true;
                 return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
@@ -572,16 +595,9 @@ public final class FurnaceManager {
                 }
                 int invSlot = findExactItemInvSlot(menu, fe.getKey());
                 if (invSlot >= 0) {
-                    ItemStack stack = menu.getSlot(invSlot).getItem();
-                    int stackCountBefore = stack.isEmpty() ? 0 : stack.getCount();
-                    Item stackItemBefore = stack.getItem();
-                    int curFuel = inFuelSlot.isEmpty() ? 0 : inFuelSlot.getCount();
-                    int desiredFuel = Math.min(64, curFuel + fe.getValue());
-                    boolean movedAllNow = stackCountBefore > 0 && stackCountBefore <= fe.getValue();
-                    beginThrottledTransfer(ctx, controller, menu, invSlot, FUEL_SLOT, desiredFuel, fe.getValue());
-                    if (movedAllNow) {
-                        target.depositedFuelTicks += (long) stackCountBefore * FuelCatalog.burnTicks(stackItemBefore);
-                    }
+                    // Always use explicit PICKUP -> FUEL_SLOT click (never QUICK_MOVE, because vanilla
+                    // AbstractFurnaceMenu.quickMoveStack routes dual input+fuel items like logs to slot 0!).
+                    beginThrottledTransfer(ctx, controller, menu, invSlot, FUEL_SLOT, fe.getValue());
                     clickCooldown = delay;
                     target.holdsItems = true;
                     return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
@@ -589,14 +605,34 @@ public final class FurnaceManager {
             }
         }
 
-        // Done loading this furnace -> record ready tick and CLOSE GUI (non-blocking!)
+        // Done loading this furnace -> guard against leaving an unlit, zero-fuel furnace polling forever
         int finalLoaded = menu.getSlot(INGREDIENT_SLOT).getItem().getCount();
+        long confirmedFuel = Math.max(target.depositedFuelTicks, estimateExistingFurnaceFuelTicks(menu));
+        if (finalLoaded > 0 && confirmedFuel <= 0L) {
+            if (target.unlitExtractAttempts < 2) {
+                target.unlitExtractAttempts++;
+                controller.windowClick(menu.containerId, INGREDIENT_SLOT, 0, ContainerInput.QUICK_MOVE, ctx.player());
+                clickCooldown = delay;
+                return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+            }
+            WorkstationSession.safeCloseMenu(ctx, controller);
+            target.holdsItems = false;
+            target.loaded = false;
+            activeFurnaces.remove(target.pos);
+            abortedDueToNoFuel = true;
+            return TickResult.failed();
+        }
         target.loadedInputCount = finalLoaded;
         target.loaded = finalLoaded > 0;
         target.holdsItems = finalLoaded > 0 || !menu.getSlot(RESULT_SLOT).getItem().isEmpty();
         target.estimatedReadyTick = estimateReadyTick(ctx.world().getGameTime(), finalLoaded, target.effectiveCookTicks);
         if (!target.loaded && !target.holdsItems) {
             activeFurnaces.remove(target.pos);
+            if (target.unlitExtractAttempts > 0) {
+                WorkstationSession.safeCloseMenu(ctx, controller);
+                abortedDueToNoFuel = true;
+                return TickResult.failed();
+            }
         }
         WorkstationSession.safeCloseMenu(ctx, controller);
         return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
@@ -631,6 +667,10 @@ public final class FurnaceManager {
         if (target == null) {
             WorkstationSession.safeCloseMenu(ctx, ctx.playerController());
             if (activeFurnaces.isEmpty()) {
+                if (abortedDueToNoFuel) {
+                    phase = Phase.IDLE;
+                    return TickResult.failed();
+                }
                 phase = remainingToSchedule > 0 ? Phase.DISCOVERING : Phase.IDLE;
                 return phase == Phase.IDLE
                         ? TickResult.done()
@@ -661,16 +701,23 @@ public final class FurnaceManager {
             if (pendingDepositSlot == FUEL_SLOT) {
                 ItemStack inFuel = menu.getSlot(FUEL_SLOT).getItem();
                 int cur = inFuel.isEmpty() ? 0 : inFuel.getCount();
-                int need = pendingDepositTargetCount - cur;
-                if (need > 0 && (inFuel.isEmpty() || inFuel.is(carried.getItem()))) {
+                int space = inFuel.isEmpty()
+                        ? carried.getMaxStackSize()
+                        : (inFuel.is(carried.getItem()) ? Math.max(0, inFuel.getMaxStackSize() - cur) : 0);
+                int need = Math.min(pendingDepositRemaining, space);
+                if (need > 0) {
                     int btn = carried.getCount() <= need ? 0 : 1;
+                    int placedCount = btn == 0 ? carried.getCount() : 1;
+                    Item carriedItem = carried.getItem();
                     controller.windowClick(menu.containerId, FUEL_SLOT, btn, ContainerInput.PICKUP, ctx.player());
+                    pendingDepositRemaining = Math.max(0, pendingDepositRemaining - placedCount);
+                    target.depositedFuelTicks += (long) placedCount * FuelCatalog.burnTicks(carriedItem);
                     clickCooldown = delay;
                     return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
                 }
             }
             pendingDepositSlot = -1;
-            pendingDepositTargetCount = 0;
+            pendingDepositRemaining = 0;
             int returnSlot = findReturnSlotForStack(menu, carried);
             if (returnSlot >= 0) {
                 controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
@@ -679,7 +726,7 @@ public final class FurnaceManager {
             }
         }
         pendingDepositSlot = -1;
-        pendingDepositTargetCount = 0;
+        pendingDepositRemaining = 0;
 
         // 2. Harvest result slot (2)
         ItemStack result = menu.getSlot(RESULT_SLOT).getItem();
@@ -695,16 +742,34 @@ public final class FurnaceManager {
         if (!remIn.isEmpty()) {
             boolean needsFuelTopUp = !menu.isLit() && menu.getSlot(FUEL_SLOT).getItem().isEmpty();
             if (needsFuelTopUp) {
-                Map<Item, Integer> topUp = FuelCatalog.selectMinimalFuel(snapshotMenuPlayerFuel(menu), remIn.getCount());
+                Map<Item, Integer> playerFuel = snapshotMenuPlayerFuel(menu);
+                Map<Item, Integer> topUp = FuelCatalog.selectMinimalFuel(playerFuel, remIn.getCount());
+                if (topUp.isEmpty() && FuelCatalog.totalAvailableBurnTicks(playerFuel) >= FuelCatalog.TICKS_PER_SMELTED_ITEM) {
+                    topUp = takeFallbackFuelUnit(playerFuel);
+                }
                 for (Map.Entry<Item, Integer> fe : topUp.entrySet()) {
                     int invSlot = findExactItemInvSlot(menu, fe.getKey());
                     if (invSlot >= 0) {
-                        beginThrottledTransfer(ctx, controller, menu, invSlot, FUEL_SLOT, fe.getValue(), fe.getValue());
+                        beginThrottledTransfer(ctx, controller, menu, invSlot, FUEL_SLOT, fe.getValue());
                         clickCooldown = delay;
                         return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
                     }
                 }
+                // No fuel remains to finish smelting -> retrieve unsmelted input and abort cleanly instead of polling forever!
+                abortedDueToNoFuel = true;
+                if (target.unlitExtractAttempts < 2) {
+                    target.unlitExtractAttempts++;
+                    controller.windowClick(menu.containerId, INGREDIENT_SLOT, 0, ContainerInput.QUICK_MOVE, ctx.player());
+                    clickCooldown = delay;
+                    return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+                }
+                target.holdsItems = false;
+                target.loaded = false;
+                activeFurnaces.remove(target.pos);
+                WorkstationSession.safeCloseMenu(ctx, controller);
+                return TickResult.failed();
             }
+            target.unlitExtractAttempts = 0;
             target.loadedInputCount = remIn.getCount();
             target.holdsItems = true;
             float burnFrac = Math.max(0.0f, Math.min(1.0f, menu.getBurnProgress()));
@@ -720,6 +785,10 @@ public final class FurnaceManager {
         target.loaded = false;
         activeFurnaces.remove(target.pos);
         WorkstationSession.safeCloseMenu(ctx, controller);
+        if (abortedDueToNoFuel && activeFurnaces.isEmpty()) {
+            phase = Phase.IDLE;
+            return TickResult.failed();
+        }
         return TickResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
     }
 
@@ -802,30 +871,37 @@ public final class FurnaceManager {
         return null;
     }
 
+    static boolean canUseQuickMoveForSlot(int toFurnaceSlot) {
+        // Vanilla AbstractFurnaceMenu.quickMoveStack checks canSmelt() BEFORE isFuel(), so shift-clicking
+        // dual input+fuel items (e.g., logs when smelting charcoal!) dumps them into INGREDIENT_SLOT (0)
+        // instead of FUEL_SLOT (1). Never use QUICK_MOVE for FUEL_SLOT.
+        return toFurnaceSlot == INGREDIENT_SLOT;
+    }
+
     private void beginThrottledTransfer(
             IPlayerContext ctx,
             IPlayerController controller,
             AbstractFurnaceMenu menu,
             int fromInvSlot,
             int toFurnaceSlot,
-            int desiredFinalSlotCount,
             int countNeeded
     ) {
         ItemStack stack = menu.getSlot(fromInvSlot).getItem();
-        if (stack.isEmpty()) {
+        if (stack.isEmpty() || countNeeded <= 0) {
             return;
         }
-        if (stack.getCount() <= countNeeded) {
-            // Entire stack fits within needed share -> single shift-click
+        int stackCountBefore = stack.getCount();
+        if (canUseQuickMoveForSlot(toFurnaceSlot) && stackCountBefore <= countNeeded) {
+            // Entire stack fits within needed share for INGREDIENT_SLOT -> single shift-click
             controller.windowClick(menu.containerId, fromInvSlot, 0, ContainerInput.QUICK_MOVE, ctx.player());
             pendingDepositSlot = -1;
-            pendingDepositTargetCount = 0;
+            pendingDepositRemaining = 0;
             return;
         }
-        // Single PICKUP click now; subsequent ticks deposit 1 item per clickDelayTicks
+        // Snapshot stackCountBefore BEFORE windowClick, because PICKUP mutates the slot's ItemStack in place!
         controller.windowClick(menu.containerId, fromInvSlot, 0, ContainerInput.PICKUP, ctx.player());
         pendingDepositSlot = toFurnaceSlot;
-        pendingDepositTargetCount = desiredFinalSlotCount;
+        pendingDepositRemaining = Math.min(countNeeded, stackCountBefore);
     }
 
     private static int findReturnSlotForStack(AbstractFurnaceMenu menu, ItemStack stack) {

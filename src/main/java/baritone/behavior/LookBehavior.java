@@ -85,14 +85,36 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
     /**
      * Returns whether current effective rotation has converged within {@code toleranceDeg} of the
-     * active target (or {@code true} if no target is active or the target is urgent).
+     * active target (or {@code true} if no target is active, or the target is urgent outside {@code #human} mode).
      */
     public boolean isAimSettled(double toleranceDeg) {
-        if (this.target == null || this.target.urgent) {
+        if (this.target == null || (this.target.urgent && !Baritone.settings().humanMode.value)) {
             return true;
         }
         Rotation current = currentAimRotation();
         return isWithinTolerance(current, this.target.rotation, toleranceDeg);
+    }
+
+    /**
+     * Computes effective kinematic slew bounds {@code {maxYaw, maxPitch, maxAccel}} for a tick.
+     * Under {@code #human} mode, urgent reactions use faster human reflex bounds instead of
+     * teleporting instantaneously.
+     */
+    public static double[] resolveEffectiveSlewBounds(
+            boolean humanMode,
+            boolean urgent,
+            double maxYaw,
+            double maxPitch,
+            double maxAccel
+    ) {
+        if (humanMode && urgent) {
+            return new double[]{
+                    Math.min(55.0, Math.max(maxYaw, maxYaw * 1.8)),
+                    Math.min(45.0, Math.max(maxPitch, maxPitch * 1.8)),
+                    maxAccel > 0.0 ? Math.min(35.0, maxAccel * 2.0) : 0.0
+            };
+        }
+        return new double[]{maxYaw, maxPitch, maxAccel};
     }
 
     private Rotation currentAimRotation() {
@@ -134,17 +156,24 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                 && !this.target.blockInteract;
         desired = this.glanceController.applyGlance(desired, this.lookTickCounter, allowGlance);
         if (settings.slewRateAiming.value) {
-            if (this.target.urgent && settings.slewUrgentBypass.value) {
+            if (this.target.urgent && settings.slewUrgentBypass.value && !settings.humanMode.value) {
                 this.slewController.reset();
                 this.lastSlewedRotation = desired;
             } else {
                 Rotation current = currentAimRotation();
-                desired = this.slewController.step(
-                        current,
-                        desired,
+                double[] bounds = resolveEffectiveSlewBounds(
+                        settings.humanMode.value,
+                        this.target.urgent,
                         settings.slewMaxYawDegPerTick.value,
                         settings.slewMaxPitchDegPerTick.value,
                         settings.slewMaxAccelDegPerTickSq.value
+                );
+                desired = this.slewController.step(
+                        current,
+                        desired,
+                        bounds[0],
+                        bounds[1],
+                        bounds[2]
                 );
                 this.lastSlewedRotation = desired;
             }
@@ -212,7 +241,12 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                     if (this.target.mode == Target.Mode.SERVER) {
                         ctx.player().setYRot(this.prevRotation.getYaw());
                         ctx.player().setXRot(this.prevRotation.getPitch());
-                    } else if (ctx.player().isFallFlying() ? Baritone.settings().elytraSmoothLook.value : Baritone.settings().smoothLook.value) {
+                    } else if (ctx.player().isFallFlying()
+                            ? Baritone.settings().elytraSmoothLook.value
+                            : (Baritone.settings().smoothLook.value && !Baritone.settings().slewRateAiming.value)) {
+                        // When slewRateAiming is active in CLIENT mode, SlewRateController already provides
+                        // smooth acceleration-bounded yaw & pitch in lockstep with the server; overwriting
+                        // yRot with a lagging box-average buffer would desync client crosshair & server aim.
                         ctx.player().setYRot(averageYawCircular(this.smoothYawBuffer, this.prevRotation.getYaw()));
                         if (ctx.player().isFallFlying()) {
                             ctx.player().setXRot(averagePitch(this.smoothPitchBuffer, this.prevRotation.getPitch()));
@@ -276,10 +310,15 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     }
 
     public Optional<Rotation> getEffectiveRotation() {
+        boolean isFallFlying = ctx.player() != null && ctx.player().isFallFlying();
+        if (Baritone.settings().humanMode.value && !isFallFlying) {
+            // In #human mode, Target.Mode always resolves to CLIENT so visual camera & server rotation stay unified
+            return Optional.empty();
+        }
         if (shouldUseServerRotation(
                 Baritone.settings().freeLook.value,
                 Baritone.settings().elytraFreeLook.value,
-                ctx.player() != null && ctx.player().isFallFlying())) {
+                isFallFlying)) {
             return Optional.ofNullable(this.serverRotation);
         }
         // If freeLook isn't on, just defer to the player's actual rotations
@@ -506,6 +545,10 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                 if (ctx.player().isFallFlying()) {
                     // always need to set angles while flying
                     return settings.elytraFreeLook.value ? SERVER : CLIENT;
+                } else if (settings.humanMode.value) {
+                    // #human mode always drives the real client camera smoothly so walking and interacting
+                    // never split visual vs server rotations or snap when entering a block/mob interaction.
+                    return CLIENT;
                 } else if (settings.allowSwimming.value && ctx.player().isSwimming()) {
                     // same idea as fall flying: pitch is what actually steers you up and down while
                     // swimming, so the angles always need to be set. SERVER restores the free look camera

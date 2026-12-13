@@ -231,6 +231,73 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
     }
 
     @Override
+    public boolean requestAutonomousCraft(Item item, int count, boolean allowGather) {
+        if (item == null || item == Items.AIR || count <= 0 || isCrafting()) {
+            return false;
+        }
+        if (ctx == null || ctx.player() == null || ctx.world() == null) {
+            return false;
+        }
+        RecipePlanner planner = createLivePlanner();
+        RecipePlanner.PlanContext planCtx = buildLivePlanContext(
+                allowGather, Baritone.settings().autoSupply.value, null);
+        RecipePlanner.PlanResult res = planner.planProduction(item, count, planCtx);
+        if (!res.isSuccess()) {
+            lastFailureMessage = res.missing().formatHumanReadable(!allowGather);
+            return false;
+        }
+        WorkstationSession.safeCloseMenu(ctx, ctx.playerController());
+        craftingDriver.reset();
+        stonecutterDriver.reset();
+        gatherPhase.reset();
+        supplyHandoff.reset();
+        pendingTargets.clear();
+        TargetRequest req = new TargetRequest(item, count, false, allowGather);
+        beginPlanExecution(Mode.AUTONOMOUS_MISSING, req, res.plan());
+        return true;
+    }
+
+    @Override
+    public boolean requestAutonomousSmelt(Item itemOrInput, int count, boolean allowGather) {
+        if (itemOrInput == null || itemOrInput == Items.AIR || count <= 0 || isCrafting()) {
+            return false;
+        }
+        if (ctx == null || ctx.player() == null || ctx.world() == null) {
+            return false;
+        }
+        RecipePlanner planner = createLivePlanner();
+        RecipePlanner.PlanContext planCtx = buildLivePlanContext(
+                allowGather, Baritone.settings().autoSupply.value, itemOrInput);
+        RecipePlanner.PlanResult res = planner.planSmelt(itemOrInput, count, planCtx);
+        if (!res.isSuccess()) {
+            lastFailureMessage = res.missing().formatHumanReadable(!allowGather);
+            return false;
+        }
+        WorkstationSession.safeCloseMenu(ctx, ctx.playerController());
+        craftingDriver.reset();
+        stonecutterDriver.reset();
+        gatherPhase.reset();
+        supplyHandoff.reset();
+        pendingTargets.clear();
+        TargetRequest req = new TargetRequest(itemOrInput, count, true, allowGather);
+        beginPlanExecution(Mode.AUTONOMOUS_MISSING, req, res.plan());
+        return true;
+    }
+
+    public String lastFailureMessage() {
+        return lastFailureMessage;
+    }
+
+    public WorkstationSession workstationSession() {
+        return workstationSession;
+    }
+
+    private static int effectiveClickDelayTicks() {
+        int base = Math.max(1, Baritone.settings().craftClickDelayTicks.value);
+        return Baritone.settings().humanMode.value ? Math.max(3, base) : base;
+    }
+
+    @Override
     public boolean requestToolReplacement(ToolKind kind) {
         if (kind == null || isCrafting()) {
             return false;
@@ -422,6 +489,11 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
             return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
         }
         if (mode == Mode.IDLE || ctx == null || ctx.player() == null || ctx.world() == null) {
+            return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+        if (ctx.player().isDeadOrDying()) {
+            finishAndCleanup(isAutonomousMode());
+            workstationSession.resetAll();
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
 
@@ -639,7 +711,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
                 ctx,
                 ctx.playerController(),
                 menu,
-                Baritone.settings().craftClickDelayTicks.value,
+                effectiveClickDelayTicks(),
                 Baritone.settings().craftUseRecipeBookFastPath.value
         );
         if (status == CraftingDriver.Status.DONE) {
@@ -670,7 +742,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
                 ctx,
                 ctx.playerController(),
                 stonecutterMenu,
-                Baritone.settings().craftClickDelayTicks.value
+                effectiveClickDelayTicks()
         );
         if (status == StonecutterDriver.Status.DONE) {
             stonecutterDriver.reset();
@@ -697,7 +769,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
                 Baritone.settings().craftWorkstationSearchRadius.value,
                 Baritone.settings().craftMaxParallelFurnaces.value,
                 Baritone.settings().craftAllowPlaceWorkstations.value,
-                Baritone.settings().craftClickDelayTicks.value,
+                effectiveClickDelayTicks(),
                 isSafeToCancel
         );
         if (res.status() == FurnaceManager.Status.DONE) {

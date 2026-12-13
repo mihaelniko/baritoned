@@ -22,10 +22,16 @@ import baritone.api.pathing.goals.GoalRunAway;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.Rotation;
 import baritone.behavior.human.HumanVision;
+import baritone.process.combat.BallisticsSolver;
+import baritone.process.combat.ProjectileThreat;
+import baritone.process.combat.WeaponSelector;
 import baritone.utils.BaritoneProcessHelper;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.monster.Creeper;
@@ -35,7 +41,7 @@ import net.minecraft.world.entity.monster.creaking.Creaking;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.warden.Warden;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
-import baritone.process.combat.WeaponSelector;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.phys.Vec3;
 
@@ -72,6 +78,7 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
     private boolean retreating;
     private int retreatTicks;
     private boolean needsSegmentCleanup;
+    private boolean holdingShieldKey;
 
     public SafetyRetreatProcess(Baritone baritone) {
         super(baritone);
@@ -163,7 +170,7 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
             }
             return false;
         }
-        if (ctx.player() == null || ctx.world() == null) {
+        if (ctx.player() == null || ctx.world() == null || ctx.player().isDeadOrDying()) {
             return false;
         }
         if (shouldDeferToActiveCombatDefense()) {
@@ -199,11 +206,13 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         if (needsSegmentCleanup) {
             needsSegmentCleanup = false;
+            releaseRetreatShield();
             baritone.getPathingBehavior().cancelSegmentIfSafe();
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         if (!Baritone.settings().humanMode.value || !Baritone.settings().humanAutoRetreat.value) {
             retreating = false;
+            releaseRetreatShield();
             needsSegmentCleanup = true;
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
@@ -218,11 +227,13 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
         if (avoid.isEmpty() || (calcFailed && retreatTicks > 40)) {
             retreating = false;
             retreatTicks = 0;
+            releaseRetreatShield();
             baritone.getPathingBehavior().cancelSegmentIfSafe();
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         retreating = true;
         retreatTicks++;
+        tickRetreatProjectileShield();
         return new PathingCommand(
                 new GoalRunAway(SAFE_RECOVERY_DIST, avoid.get()),
                 PathingCommandType.REVALIDATE_GOAL_AND_PATH
@@ -339,11 +350,68 @@ public final class SafetyRetreatProcess extends BaritoneProcessHelper {
         return true;
     }
 
+    private void tickRetreatProjectileShield() {
+        if (ctx == null || ctx.player() == null || ctx.world() == null) {
+            releaseRetreatShield();
+            return;
+        }
+        ItemStack offhand = ctx.player().getOffhandItem();
+        if (!WeaponSelector.isShield(offhand) || ctx.player().getCooldowns().isOnCooldown(offhand)) {
+            releaseRetreatShield();
+            return;
+        }
+        Vec3 torso = ctx.player().getBoundingBox().getCenter();
+        ProjectileThreat.Assessment urgent = null;
+        for (Entity e : ctx.entities()) {
+            Optional<ProjectileThreat.ProjectileSnapshot> snap = ProjectileThreat.fromEntity(e, ctx.player());
+            if (snap.isEmpty()) {
+                continue;
+            }
+            ProjectileThreat.Assessment a = ProjectileThreat.evaluate(snap.get(), torso, 3.0, false, true);
+            if (a.action == ProjectileThreat.Action.SHIELD && a.ticksToImpact <= 10.0) {
+                if (urgent == null || a.ticksToImpact < urgent.ticksToImpact) {
+                    urgent = a;
+                }
+            }
+        }
+        if (urgent != null) {
+            Rotation face = BallisticsSolver.calcDirectAim(ctx.playerHead(), urgent.projectilePos);
+            baritone.getLookBehavior().updateTarget(face, true, true);
+            Minecraft mc = ctx.minecraft();
+            if (mc != null && mc.options != null) {
+                mc.options.keyUse.setDown(true);
+                holdingShieldKey = true;
+            }
+            if (!ctx.player().isUsingItem()) {
+                ctx.playerController().processRightClick(ctx.player(), ctx.world(), InteractionHand.OFF_HAND);
+            }
+        } else {
+            releaseRetreatShield();
+        }
+    }
+
+    private void releaseRetreatShield() {
+        if (!holdingShieldKey) {
+            return;
+        }
+        holdingShieldKey = false;
+        if (ctx != null) {
+            Minecraft mc = ctx.minecraft();
+            if (mc != null && mc.options != null) {
+                mc.options.keyUse.setDown(false);
+            }
+            if (ctx.player() != null && ctx.player().isUsingItem() && ctx.playerController() != null) {
+                ctx.playerController().releaseUsingItem(ctx.player());
+            }
+        }
+    }
+
     @Override
     public void onLostControl() {
         retreating = false;
         retreatTicks = 0;
         needsSegmentCleanup = false;
+        releaseRetreatShield();
         vision.clear();
         rememberedThreats.clear();
     }

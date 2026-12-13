@@ -169,6 +169,12 @@ public final class CombatExecutor {
             return false;
         }
         if (target.aimingRangedAttack && target.hasLineOfSight && target.distance <= 18.0) {
+            // If we're already inside melee reach with a fully charged weapon and no arrow/bolt
+            // currently in flight, drop shield briefly to land the melee hit instead of deadlocking
+            // forever against mobs that hold an aiming state (Blaze on-fire, Pillager crossbow).
+            if (target.distance <= 3.2 && attackStrengthScale >= 0.90f) {
+                return false;
+            }
             return true;
         }
         // Close-range melee recovery shield while weapon recharges
@@ -191,9 +197,12 @@ public final class CombatExecutor {
         }
         releaseAllUseKeys(ctx);
         Rotation aim = BallisticsSolver.calcDirectAim(ctx.playerHead(), projectileEntity.getBoundingBox().getCenter());
-        baritone.getLookBehavior().updateTarget(aim, true, true); // urgent snap for incoming fireball
+        baritone.getLookBehavior().updateTarget(aim, true, true); // urgent reflex turn for incoming fireball
+        boolean aimReady = !Baritone.settings().humanMode.value
+                || !Baritone.settings().slewRateAiming.value
+                || baritone.getLookBehavior().isAimSettled(25.0);
         double reach = ctx.playerController().getEntityReachDistance() + 0.8;
-        if (projectileEntity.distanceTo(ctx.player()) <= reach) {
+        if (aimReady && projectileEntity.distanceTo(ctx.player()) <= reach) {
             ctx.playerController().attackEntity(ctx.player(), projectileEntity);
             ticksSinceLastAttack = 0;
             return true;
@@ -293,18 +302,27 @@ public final class CombatExecutor {
         float cooldown = player.getAttackStrengthScale(0.5f);
         float threshold = Baritone.settings().combatAttackCooldownThreshold.value;
 
-        // Respect #human aim convergence when active (unless urgent)
+        // Respect #human aim convergence when active (in #human mode even urgent targets must converge before striking).
+        // Melee targets span 20-45 deg at 1-3 blocks, so 16 deg prevents mid-fall/moving-target whiff loops
+        // while still requiring the camera to smoothly track onto the mob before swinging.
         double tol = Baritone.settings().humanMode.value
-                ? Baritone.settings().humanAimSettleToleranceDeg.value
+                ? Math.max(16.0, Baritone.settings().humanAimSettleToleranceDeg.value)
                 : 12.0;
-        boolean aimSettled = urgent || !Baritone.settings().slewRateAiming.value
+        boolean aimSettled = (!Baritone.settings().humanMode.value && urgent)
+                || !Baritone.settings().slewRateAiming.value
                 || baritone.getLookBehavior().isAimSettled(tol);
 
-        // 3. Optional safe jump-critical timing
+        // 3. Optional safe jump-critical timing (never jump-loop if aim isn't settled, starving, or recent swings missed)
         boolean ceilingClear = isCeilingClearForCrit(ctx);
         boolean safeFooting = !player.isInLava() && !player.isInWater() && !player.onClimbable();
+        boolean allowCritNow = Baritone.settings().combatAllowCrits.value
+                && aimSettled
+                && !shielding
+                && !player.isBlocking()
+                && ticksSinceLastAttack < 30
+                && player.getFoodData().getFoodLevel() > 6;
         boolean wantCrit = shouldJumpForCrit(
-                Baritone.settings().combatAllowCrits.value,
+                allowCritNow,
                 player.onGround(),
                 player.isInWater() || player.isInLava(),
                 player.onClimbable(),
@@ -315,7 +333,7 @@ public final class CombatExecutor {
                 cooldown,
                 target
         );
-        if (wantCrit && !shielding) {
+        if (wantCrit) {
             baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, true);
         }
 
@@ -470,13 +488,15 @@ public final class CombatExecutor {
     }
 
     public void releaseShield(IPlayerContext ctx) {
-        if (shielding) {
+        boolean wasBlocking = shielding || (ctx != null && ctx.player() != null && ctx.player().isBlocking());
+        if (wasBlocking) {
             if (ctx != null && ctx.minecraft() != null && ctx.minecraft().options != null) {
                 ctx.minecraft().options.keyUse.setDown(false);
             }
             if (ctx != null && ctx.player() != null && ctx.player().isUsingItem()) {
                 ctx.playerController().releaseUsingItem(ctx.player());
             }
+            shieldDropCooldownTicks = Math.max(shieldDropCooldownTicks, 1);
         }
         shielding = false;
         if (!drawingRanged) {
@@ -544,7 +564,7 @@ public final class CombatExecutor {
         return false;
     }
 
-    private static double distanceToHitbox(Vec3 eye, Entity entity) {
+    public static double distanceToHitbox(Vec3 eye, Entity entity) {
         if (eye == null || entity == null) {
             return Double.POSITIVE_INFINITY;
         }

@@ -57,9 +57,6 @@ public final class InventoryBehavior extends Behavior implements Helper {
 
     @Override
     public void onTick(TickEvent event) {
-        if (!Baritone.settings().allowInventory.value) {
-            return;
-        }
         if (event.getType() == TickEvent.Type.OUT) {
             return;
         }
@@ -68,7 +65,7 @@ public final class InventoryBehavior extends Behavior implements Helper {
             return;
         }
         ticksSinceLastInventoryMove++;
-        if (baritone.getPathingBehavior().isPathing()) {
+        if (Baritone.settings().allowInventory.value && baritone.getPathingBehavior().isPathing()) {
             if (firstValidThrowaway() >= 9) { // aka there are none on the hotbar, but there are some in main inventory
                 requestSwapWithHotBar(firstValidThrowaway(), 8);
             }

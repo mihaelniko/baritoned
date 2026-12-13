@@ -138,6 +138,25 @@ public class UnitBBallisticsAndExecutorTest {
                 CombatExecutor.shouldRaiseShield(true, true, false, null, vindicator, 0.3f, 20.0f, 7.0f));
         assertTrue("Still block Vindicator at critical health",
                 CombatExecutor.shouldRaiseShield(true, true, false, null, vindicator, 0.3f, 5.0f, 7.0f));
+
+        TargetSnapshot farAimingSkeleton = new TargetSnapshot(
+                4, new Vec3(10.0, 64, 0), new Vec3(10.0, 65.2, 0), Vec3.ZERO,
+                10.0, 1.99, 20.0f, 20.0f, true,
+                0.0f, false, false, true, false, true,
+                EnumSet.of(ThreatTrait.RANGED, ThreatTrait.UNDEAD)
+        );
+        TargetSnapshot meleeAimingSkeleton = new TargetSnapshot(
+                5, new Vec3(2.5, 64, 0), new Vec3(2.5, 65.2, 0), Vec3.ZERO,
+                2.5, 1.99, 20.0f, 20.0f, true,
+                0.0f, false, false, true, false, true,
+                EnumSet.of(ThreatTrait.RANGED, ThreatTrait.UNDEAD)
+        );
+        assertTrue("Raise shield against distant aiming skeleton",
+                CombatExecutor.shouldRaiseShield(true, true, false, null, farAimingSkeleton, 1.0f, 20.0f, 7.0f));
+        assertFalse("Drop shield to swing when aiming ranged mob is inside melee reach and weapon is charged",
+                CombatExecutor.shouldRaiseShield(true, true, false, null, meleeAimingSkeleton, 0.95f, 20.0f, 7.0f));
+        assertTrue("Still raise shield in melee reach if an arrow is actually mid-flight",
+                CombatExecutor.shouldRaiseShield(true, true, false, incomingArrow, meleeAimingSkeleton, 1.0f, 20.0f, 7.0f));
     }
 
     @Test

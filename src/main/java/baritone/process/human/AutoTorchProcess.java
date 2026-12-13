@@ -29,10 +29,12 @@ import baritone.utils.BaritoneProcessHelper;
 import baritone.utils.BlockStateInterface;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.BaseTorchBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
@@ -68,6 +70,8 @@ public final class AutoTorchProcess extends BaritoneProcessHelper {
     }
 
     private BlockPos lastPlacedTorchPos;
+    private BlockPos pendingTorchPos;
+    private int previousHotbarSlot = -1;
     private int ticksAttempting;
 
     public AutoTorchProcess(Baritone baritone) {
@@ -162,11 +166,22 @@ public final class AutoTorchProcess extends BaritoneProcessHelper {
     @Override
     public boolean isActive() {
         if (!Baritone.settings().humanMode.value || !Baritone.settings().humanAutoTorch.value) {
-            ticksAttempting = 0;
+            resetAttempt(false);
             return false;
         }
         if (ctx.player() == null || ctx.world() == null || !ctx.player().onGround()) {
             return false;
+        }
+        if (!(ctx.player().containerMenu instanceof InventoryMenu)) {
+            return false;
+        }
+        if (pendingTorchPos != null) {
+            BlockState pendingState = ctx.world().getBlockState(pendingTorchPos);
+            if (pendingState.getBlock() instanceof BaseTorchBlock) {
+                lastPlacedTorchPos = pendingTorchPos;
+                resetAttempt(true);
+                return false;
+            }
         }
         BetterBlockPos feet = ctx.playerFeet();
         int blockLight = ctx.world().getBrightness(LightLayer.BLOCK, feet);
@@ -178,7 +193,7 @@ public final class AutoTorchProcess extends BaritoneProcessHelper {
                 feet,
                 lastPlacedTorchPos,
                 Baritone.settings().humanTorchMinSpacing.value)) {
-            ticksAttempting = 0;
+            resetAttempt(true);
             return false;
         }
         return findTorchSlot(ctx.player().getInventory().getNonEquipmentItems()) >= 0
@@ -190,15 +205,20 @@ public final class AutoTorchProcess extends BaritoneProcessHelper {
         if (!isSafeToCancel) {
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
-        if (++ticksAttempting > 25) {
+        if (pendingTorchPos != null && ctx.world().getBlockState(pendingTorchPos).getBlock() instanceof BaseTorchBlock) {
+            lastPlacedTorchPos = pendingTorchPos;
+            resetAttempt(true);
+            return new PathingCommand(null, PathingCommandType.DEFER);
+        }
+        if (++ticksAttempting > 30) {
             // Avoid stalling if server denies placement
             lastPlacedTorchPos = ctx.playerFeet();
-            ticksAttempting = 0;
+            resetAttempt(true);
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         int slot = findTorchSlot(ctx.player().getInventory().getNonEquipmentItems());
         if (slot < 0) {
-            ticksAttempting = 0;
+            resetAttempt(true);
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         if (slot >= 9) {
@@ -209,7 +229,7 @@ public final class AutoTorchProcess extends BaritoneProcessHelper {
         BlockStateInterface bsi = baritone.bsi != null ? baritone.bsi : new BlockStateInterface(ctx);
         Optional<TorchPlacement> placementOpt = findPlacementSpot(bsi, ctx.playerFeet());
         if (placementOpt.isEmpty()) {
-            ticksAttempting = 0;
+            resetAttempt(true);
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         TorchPlacement p = placementOpt.get();
@@ -224,25 +244,37 @@ public final class AutoTorchProcess extends BaritoneProcessHelper {
         );
         if (rot.isEmpty()) {
             lastPlacedTorchPos = ctx.playerFeet();
-            ticksAttempting = 0;
+            resetAttempt(true);
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
 
         baritone.getInputOverrideHandler().clearAllKeys();
+        if (previousHotbarSlot < 0) {
+            previousHotbarSlot = ctx.player().getInventory().getSelectedSlot();
+        }
         ctx.player().getInventory().setSelectedSlot(slot);
         baritone.getLookBehavior().updateTarget(rot.get(), true);
-        if (ctx.isLookingAt(p.supportBlock)
-                || LookBehavior.isWithinTolerance(ctx.playerRotations(), rot.get(), Baritone.settings().humanAimSettleToleranceDeg.value)) {
+        boolean aimReady = !Baritone.settings().slewRateAiming.value
+                || baritone.getLookBehavior().isAimSettled(Baritone.settings().humanAimSettleToleranceDeg.value);
+        if (aimReady && ctx.isLookingAt(p.supportBlock)) {
             baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
-            lastPlacedTorchPos = p.placeAt;
-            ticksAttempting = 0;
+            pendingTorchPos = p.placeAt.immutable();
         }
         return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
     }
 
+    private void resetAttempt(boolean restoreSlot) {
+        if (restoreSlot && previousHotbarSlot >= 0 && previousHotbarSlot < 9 && ctx != null && ctx.player() != null) {
+            ctx.player().getInventory().setSelectedSlot(previousHotbarSlot);
+        }
+        previousHotbarSlot = -1;
+        pendingTorchPos = null;
+        ticksAttempting = 0;
+    }
+
     @Override
     public void onLostControl() {
-        ticksAttempting = 0;
+        resetAttempt(true);
     }
 
     @Override

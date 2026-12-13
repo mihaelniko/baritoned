@@ -30,6 +30,8 @@ import baritone.cache.FasterWorldScanner;
 import baritone.pathing.movement.MovementHelper;
 import baritone.process.supply.SupplyPlanner;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -40,6 +42,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
@@ -98,8 +101,12 @@ public final class WorkstationSession {
     private int openClickCooldown;
     private int ticksSinceMenuOpened;
 
+    private record PlacementTarget(BlockPos placePos, BlockPos supportPos, Direction face, Vec3 hitVec) {
+    }
+
     // Transient placement state
     private BlockPos placingPos;
+    private PlacementTarget placingTarget;
     private WorkstationKind placingKind;
     private int ticksPlacing;
     private int placeClickCooldown;
@@ -108,6 +115,7 @@ public final class WorkstationSession {
     private PlacedWorkstation reclaimingCurrent;
     private boolean reclaimingCollecting;
     private int ticksReclaiming;
+    private int reclaimingItemCountBefore;
 
     public List<PlacedWorkstation> placedWorkstations() {
         return Collections.unmodifiableList(placedWorkstations);
@@ -154,6 +162,7 @@ public final class WorkstationSession {
         this.openClickCooldown = 0;
         this.ticksSinceMenuOpened = 0;
         this.placingPos = null;
+        this.placingTarget = null;
         this.placingKind = null;
         this.ticksPlacing = 0;
         this.placeClickCooldown = 0;
@@ -237,12 +246,17 @@ public final class WorkstationSession {
     // -------------------------------------------------------------------------
 
     public Optional<BlockPos> findPlacementSpot(IPlayerContext ctx, double reach) {
+        return findPlacementTarget(ctx, reach).map(PlacementTarget::placePos);
+    }
+
+    private Optional<PlacementTarget> findPlacementTarget(IPlayerContext ctx, double reach) {
         if (ctx == null || ctx.world() == null || ctx.player() == null) {
             return Optional.empty();
         }
         BetterBlockPos feet = ctx.playerFeet();
         BlockPos head = feet.above();
         Level world = ctx.world();
+        double eyeY = ctx.playerHead().y;
 
         List<BlockPos> candidates = new ArrayList<>();
         int[] dyOrder = {0, 1, -1};
@@ -264,27 +278,59 @@ public final class WorkstationSession {
         candidates.sort(Comparator.comparingInt(p -> Math.abs(p.getX() - feet.x) + Math.abs(p.getZ() - feet.z)
                 + Math.abs(p.getY() - feet.y) * 2));
 
+        // Pass 1: prefer clean top-face placement on a walkable floor block whose top face is below eye level
         for (BlockPos cand : candidates) {
-            if (failedPlacementSpots.contains(cand)) {
-                continue;
-            }
-            if (ctx.player().getBoundingBox().inflate(0.08).intersects(new net.minecraft.world.phys.AABB(cand))) {
-                continue;
-            }
-            BlockState at = world.getBlockState(cand);
-            if (!at.canBeReplaced() || !at.getFluidState().isEmpty() || at.getBlock() instanceof BaseFireBlock) {
+            if (!isCandidateAirSafe(ctx, world, cand)) {
                 continue;
             }
             BlockPos below = cand.below();
-            if (!MovementHelper.canWalkOn(ctx, below)) {
+            if (!MovementHelper.canWalkOn(ctx, below) || below.getY() + 1.0 > eyeY - 0.12) {
                 continue;
             }
             Vec3 topFace = new Vec3(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5);
             if (RotationUtils.reachableOffset(ctx, below, topFace, reach, false).isPresent()) {
-                return Optional.of(cand.immutable());
+                return Optional.of(new PlacementTarget(cand.immutable(), below.immutable(), Direction.UP, topFace));
+            }
+        }
+
+        // Pass 2: fallback for narrow 1x2 staircases/corridors — place against any solid cardinal wall face
+        Direction[] wallDirs = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
+        for (BlockPos cand : candidates) {
+            if (!isCandidateAirSafe(ctx, world, cand)) {
+                continue;
+            }
+            if (world.getBlockState(cand.below()).getFluidState().is(FluidTags.LAVA)) {
+                continue;
+            }
+            for (Direction dir : wallDirs) {
+                BlockPos support = cand.relative(dir);
+                BlockState supState = world.getBlockState(support);
+                if (!supState.isSolidRender() || supState.canBeReplaced()) {
+                    continue;
+                }
+                Direction placeFace = dir.getOpposite();
+                Vec3 faceVec = new Vec3(
+                        support.getX() + 0.5 + placeFace.getStepX() * 0.5,
+                        support.getY() + 0.5,
+                        support.getZ() + 0.5 + placeFace.getStepZ() * 0.5
+                );
+                if (RotationUtils.reachableOffset(ctx, support, faceVec, reach, false).isPresent()) {
+                    return Optional.of(new PlacementTarget(cand.immutable(), support.immutable(), placeFace, faceVec));
+                }
             }
         }
         return Optional.empty();
+    }
+
+    private boolean isCandidateAirSafe(IPlayerContext ctx, Level world, BlockPos cand) {
+        if (failedPlacementSpots.contains(cand)) {
+            return false;
+        }
+        if (ctx.player().getBoundingBox().inflate(0.08).intersects(new net.minecraft.world.phys.AABB(cand))) {
+            return false;
+        }
+        BlockState at = world.getBlockState(cand);
+        return at.canBeReplaced() && at.getFluidState().isEmpty() && !(at.getBlock() instanceof BaseFireBlock);
     }
 
     public StepResult tickPlaceWorkstation(
@@ -301,13 +347,14 @@ public final class WorkstationSession {
             return StepResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
         }
 
-        if (placingKind != kind || placingPos == null) {
-            Optional<BlockPos> spot = findPlacementSpot(ctx, ctx.playerController().getBlockReachDistance());
-            if (spot.isEmpty()) {
+        if (placingKind != kind || placingPos == null || placingTarget == null) {
+            Optional<PlacementTarget> target = findPlacementTarget(ctx, ctx.playerController().getBlockReachDistance());
+            if (target.isEmpty()) {
                 return StepResult.failed();
             }
             placingKind = kind;
-            placingPos = spot.get();
+            placingTarget = target.get();
+            placingPos = placingTarget.placePos();
             ticksPlacing = 0;
             placeClickCooldown = 0;
         }
@@ -316,6 +363,7 @@ public final class WorkstationSession {
             BlockPos placed = placingPos;
             recordPlacedWorkstation(placed, kind);
             placingPos = null;
+            placingTarget = null;
             placingKind = null;
             ticksPlacing = 0;
             baritone.getInputOverrideHandler().clearAllKeys();
@@ -328,9 +376,10 @@ public final class WorkstationSession {
         }
         if (ticksPlacing > 18 && failedPlacementSpots.size() < 6) {
             failedPlacementSpots.add(placingPos.immutable());
-            Optional<BlockPos> alt = findPlacementSpot(ctx, ctx.playerController().getBlockReachDistance());
+            Optional<PlacementTarget> alt = findPlacementTarget(ctx, ctx.playerController().getBlockReachDistance());
             if (alt.isPresent()) {
-                placingPos = alt.get();
+                placingTarget = alt.get();
+                placingPos = placingTarget.placePos();
                 ticksPlacing = 0;
                 placeClickCooldown = 0;
                 baritone.getInputOverrideHandler().clearAllKeys();
@@ -340,6 +389,7 @@ public final class WorkstationSession {
         if (ticksPlacing > PLACE_TIMEOUT_TICKS) {
             failedPlacementSpots.add(placingPos.immutable());
             placingPos = null;
+            placingTarget = null;
             placingKind = null;
             baritone.getInputOverrideHandler().clearAllKeys();
             return StepResult.failed();
@@ -351,6 +401,7 @@ public final class WorkstationSession {
         int slot = findItemSlot(ctx.player().getInventory().getNonEquipmentItems(), kind.item());
         if (slot < 0) {
             placingPos = null;
+            placingTarget = null;
             placingKind = null;
             return StepResult.failed();
         }
@@ -360,18 +411,21 @@ public final class WorkstationSession {
         }
         ctx.player().getInventory().setSelectedSlot(slot);
 
-        BlockPos support = placingPos.below();
-        Vec3 topFace = new Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5);
+        BlockPos support = placingTarget.supportPos();
+        Vec3 hitVec = placingTarget.hitVec();
         Optional<Rotation> rot = RotationUtils.reachableOffset(
-                ctx, support, topFace, ctx.playerController().getBlockReachDistance(), false);
+                ctx, support, hitVec, ctx.playerController().getBlockReachDistance(), false);
         if (rot.isEmpty()) {
             return StepResult.inProgress(new PathingCommand(new GoalGetToBlock(placingPos), PathingCommandType.SET_GOAL_AND_PATH));
         }
 
         baritone.getLookBehavior().updateTarget(rot.get(), true);
         boolean aimReady = !Baritone.settings().slewRateAiming.value
-                || baritone.getLookBehavior().isAimSettled(AIM_SETTLE_TOLERANCE_DEG);
-        if (aimReady && ctx.isLookingAt(support) && placeClickCooldown == 0) {
+                || baritone.getLookBehavior().isAimSettled(Math.min(AIM_SETTLE_TOLERANCE_DEG, 4.5));
+        boolean exactFaceHit = ctx.objectMouseOver() instanceof BlockHitResult bhr
+                && bhr.getBlockPos().equals(support)
+                && bhr.getBlockPos().relative(bhr.getDirection()).equals(placingPos);
+        if (aimReady && exactFaceHit && placeClickCooldown == 0) {
             baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
             placeClickCooldown = 6;
         }
@@ -562,6 +616,7 @@ public final class WorkstationSession {
                 reclaimingCurrent = next;
                 reclaimingCollecting = false;
                 ticksReclaiming = 0;
+                reclaimingItemCountBefore = countItemInInventory(ctx, next.item());
                 break;
             }
             if (reclaimingCurrent == null) {
@@ -594,6 +649,9 @@ public final class WorkstationSession {
             if (rot.isEmpty()) {
                 return StepResult.inProgress(new PathingCommand(new GoalGetToBlock(pos), PathingCommandType.REVALIDATE_GOAL_AND_PATH));
             }
+            if (state.requiresCorrectToolForDrops() && pullRequiredToolToHotbarIfNeeded(ctx, state)) {
+                return StepResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+            }
             baritone.getLookBehavior().updateTarget(rot.get(), true);
             MovementHelper.switchToBestToolFor(ctx, state);
             boolean aimReady = !Baritone.settings().slewRateAiming.value
@@ -604,7 +662,13 @@ public final class WorkstationSession {
             return StepResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
         }
 
-        // Collecting dropped workstation item entity (up to 30 ticks)
+        // Collecting dropped workstation item entity (wait up to 10 ticks for server ItemEntity spawn/pickup sync)
+        if (countItemInInventory(ctx, reclaimingCurrent.item()) > reclaimingItemCountBefore) {
+            placedWorkstations.remove(reclaimingCurrent);
+            reclaimingCurrent = null;
+            reclaimingCollecting = false;
+            return StepResult.inProgress(new PathingCommand(null, PathingCommandType.REQUEST_PAUSE));
+        }
         if (ticksReclaiming > RECLAIM_COLLECT_TIMEOUT_TICKS) {
             placedWorkstations.remove(reclaimingCurrent);
             reclaimingCurrent = null;
@@ -621,6 +685,9 @@ public final class WorkstationSession {
             }
         }
         if (dropPos == null) {
+            if (ticksReclaiming < 10) {
+                return StepResult.inProgress(new PathingCommand(new GoalBlock(pos), PathingCommandType.REVALIDATE_GOAL_AND_PATH));
+            }
             placedWorkstations.remove(reclaimingCurrent);
             reclaimingCurrent = null;
             reclaimingCollecting = false;
@@ -631,6 +698,56 @@ public final class WorkstationSession {
 
     private BlockOptionalMetaLookup lookupFor(WorkstationKind kind) {
         return lookups.computeIfAbsent(kind, k -> new BlockOptionalMetaLookup(k.block()));
+    }
+
+    private static boolean pullRequiredToolToHotbarIfNeeded(IPlayerContext ctx, BlockState targetState) {
+        if (ctx == null || ctx.player() == null || targetState == null) {
+            return false;
+        }
+        if (!(ctx.player().containerMenu instanceof InventoryMenu invMenu) || !invMenu.getCarried().isEmpty()) {
+            return false;
+        }
+        List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
+        int limit = Math.min(36, inv.size());
+        int emptyHotbar = -1;
+        for (int i = 0; i < Math.min(9, limit); i++) {
+            ItemStack s = inv.get(i);
+            if (s == null || s.isEmpty()) {
+                if (emptyHotbar < 0) {
+                    emptyHotbar = i;
+                }
+                continue;
+            }
+            if (s.isCorrectToolForDrops(targetState)) {
+                return false; // Already have a valid tool on the hotbar
+            }
+        }
+        for (int i = 9; i < limit; i++) {
+            ItemStack s = inv.get(i);
+            if (s != null && !s.isEmpty() && s.isCorrectToolForDrops(targetState)) {
+                int destHotbar = emptyHotbar >= 0 ? emptyHotbar : 0;
+                ctx.playerController().windowClick(invMenu.containerId, i, destHotbar, ContainerInput.SWAP, ctx.player());
+                ctx.player().getInventory().setSelectedSlot(destHotbar);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int countItemInInventory(IPlayerContext ctx, Item item) {
+        if (ctx == null || ctx.player() == null || item == null) {
+            return 0;
+        }
+        int total = 0;
+        List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
+        int limit = Math.min(36, inv.size());
+        for (int i = 0; i < limit; i++) {
+            ItemStack s = inv.get(i);
+            if (s != null && !s.isEmpty() && s.is(item)) {
+                total += s.getCount();
+            }
+        }
+        return total;
     }
 
     private static int findItemSlot(List<ItemStack> inv, Item item) {

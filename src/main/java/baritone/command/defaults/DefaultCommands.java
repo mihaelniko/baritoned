@@ -78,7 +78,8 @@ public final class DefaultCommands {
                 new CombatCommand(baritone),
                 new FightCommand(baritone),
                 new RideCommand(baritone),
-                new BoatCommand(baritone)
+                new BoatCommand(baritone),
+                new DiamondLoopCommand(baritone)
         ));
         ExecutionControlCommands prc = new ExecutionControlCommands(baritone);
         commands.add(prc.pauseCommand);

@@ -24,6 +24,7 @@ import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.pathing.path.IPathExecutor;
 import baritone.api.utils.*;
 import baritone.api.utils.input.Input;
+import baritone.behavior.LookBehavior;
 import baritone.behavior.PathingBehavior;
 import baritone.utils.BlockStateInterface;
 import java.util.*;
@@ -393,11 +394,16 @@ public abstract class Movement implements IMovement, MovementHelper {
                 //i'm doing it anyway
                 //i dont care if theres snow in the way!!!!!!!
                 //you dont own me!!!!
-                state.setTarget(new MovementState.MovementTarget(RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
-                        VecUtils.getBlockPosCenter(blockPos), ctx.playerRotations()), true)
-                );
-                // don't check selectedblock on this one, this is a fallback when we can't see any face directly, it's intended to be breaking the "incorrect" block
-                state.setInput(Input.CLICK_LEFT, true);
+                Rotation fallbackRot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
+                        VecUtils.getBlockPosCenter(blockPos), ctx.playerRotations());
+                state.setTarget(new MovementState.MovementTarget(fallbackRot, true));
+                // don't check selectedblock on this one, this is a fallback when we can't see any face directly,
+                // it's intended to be breaking the "incorrect" block — in #human mode still wait for aim convergence
+                if (!Baritone.settings().humanMode.value
+                        || LookBehavior.isWithinTolerance(
+                                ctx.playerRotations(), fallbackRot, Baritone.settings().humanAimSettleToleranceDeg.value)) {
+                    state.setInput(Input.CLICK_LEFT, true);
+                }
                 return false;
             }
         }

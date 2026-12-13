@@ -114,8 +114,13 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
     // Current target progress tracking (prevents soft-locking workers on unreachable mobs)
     private int currentTargetId = -1;
     private float currentTargetLastHealth = -1.0f;
+    private double currentTargetBestDist = Double.POSITIVE_INFINITY;
     private int noProgressTicks;
+    private int noApproachTicks;
     private int calcFailedTicks;
+    private int lastStalledTargetId = -1;
+    private int lastStalledNoProgressTicks;
+    private long lastStalledTick = Long.MIN_VALUE;
     private Tactic currentTactic = Tactic.IDLE;
     private String currentTargetName = "";
 
@@ -382,7 +387,7 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
         }
 
         CombatMode mode = getMode();
-        if (mode == CombatMode.OFF || ctx == null || ctx.player() == null || ctx.world() == null) {
+        if (mode == CombatMode.OFF || ctx == null || ctx.player() == null || ctx.world() == null || ctx.player().isDeadOrDying()) {
             disengageCleanly(isTemporaryModeActive());
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
@@ -410,16 +415,37 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
                 recordPreviousTargetDefeated(entityById, now);
                 currentTargetId = primary.entityId;
                 currentTargetLastHealth = primary.health;
-                noProgressTicks = 0;
+                currentTargetBestDist = primary.distance;
+                // Preserve stall progress if the exact same mob flickered briefly out of FOV/LOS
+                if (primary.entityId == lastStalledTargetId && (now - lastStalledTick) <= 40L) {
+                    noProgressTicks = lastStalledNoProgressTicks;
+                } else {
+                    noProgressTicks = 0;
+                }
+                noApproachTicks = 0;
                 calcFailedTicks = 0;
             } else {
-                if (primary.health < currentTargetLastHealth - 0.1f || executor.getTicksSinceLastAttack() <= 5) {
+                if (primary.health < currentTargetLastHealth - 0.1f) {
                     currentTargetLastHealth = primary.health;
                     noProgressTicks = 0;
+                    noApproachTicks = 0;
+                    currentTargetBestDist = primary.distance;
                 } else {
                     noProgressTicks++;
+                    if (primary.distance < currentTargetBestDist - 1.25) {
+                        currentTargetBestDist = primary.distance;
+                        noApproachTicks = 0;
+                    } else if (primary.distance > reach + 0.5) {
+                        noApproachTicks++;
+                    } else {
+                        noApproachTicks = 0;
+                    }
                 }
             }
+            lastStalledTargetId = primary.entityId;
+            lastStalledNoProgressTicks = noProgressTicks;
+            lastStalledTick = now;
+
             if (calcFailed) {
                 calcFailedTicks++;
             } else {
@@ -428,18 +454,25 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
 
             // Anti-softlock: in DEFEND/GUARD mode, blacklist unreachable or stalled targets so worker resumes!
             int timeout = Math.max(40, Baritone.settings().combatTargetTimeoutTicks.value);
-            if (defenseOrGuard && (calcFailedTicks >= 6 || (noProgressTicks >= timeout && primary.distance > reach + 0.5))) {
+            boolean approachStalled = primary.distance > reach + 0.5 && noApproachTicks >= Math.min(100, timeout);
+            if (defenseOrGuard && (calcFailedTicks >= 6 || noProgressTicks >= timeout || approachStalled)) {
                 blacklistedUntil.put(primary.entityId, now + ENTITY_BLACKLIST_TICKS);
                 currentTargetId = -1;
+                currentTargetBestDist = Double.POSITIVE_INFINITY;
                 noProgressTicks = 0;
+                noApproachTicks = 0;
                 calcFailedTicks = 0;
+                lastStalledTargetId = -1;
+                lastStalledNoProgressTicks = 0;
                 primary = null;
                 primaryEntity = null;
             }
         } else {
             recordPreviousTargetDefeated(entityById, now);
             currentTargetId = -1;
+            currentTargetBestDist = Double.POSITIVE_INFINITY;
             noProgressTicks = 0;
+            noApproachTicks = 0;
             calcFailedTicks = 0;
         }
 
@@ -722,12 +755,17 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
             Vec3 face = projThreat != null ? projThreat.projectilePos : target.aimPoint;
             executor.raiseShieldFacing(baritone, ctx, face, projThreat != null || target.isSwellingCreeper());
         } else {
+            if (executor.isShielding() || player.isBlocking()) {
+                executor.releaseShield(ctx);
+            }
             executor.executeMeleeTick(baritone, ctx, targetEntity, target, nearbyHostiles);
         }
 
-        // If target is already in melee reach with LOS: use REQUEST_PAUSE so we don't even discard
-        // a paused worker's existing path segment!
-        if (target.distance <= reach + 0.3 && target.hasLineOfSight) {
+        // If target hitbox is comfortably inside actual melee swing reach with LOS: use REQUEST_PAUSE
+        // so we don't discard a paused worker's existing path segment, while guaranteeing we never
+        // stop just outside swing reach due to feet-vs-eye-to-hitbox mismatch.
+        double hitboxDist = CombatExecutor.distanceToHitbox(ctx.playerHead(), targetEntity);
+        if (hitboxDist <= Math.max(1.5, reach - 0.25) && target.hasLineOfSight) {
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
@@ -744,7 +782,7 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
             dest = CombatTactics.clampDestinationToLeash(guardAnchor, dest, guardRadius);
         }
         usedMovementGoal = true;
-        Goal approach = new GoalNear(dest, 2);
+        Goal approach = new GoalNear(dest, 1);
         return new PathingCommand(approach, PathingCommandType.REVALIDATE_GOAL_AND_PATH);
     }
 
@@ -998,9 +1036,11 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
         retreating = false;
         currentTargetId = -1;
         currentTargetLastHealth = -1.0f;
+        currentTargetBestDist = Double.POSITIVE_INFINITY;
         currentTargetName = "";
         currentTactic = Tactic.IDLE;
         noProgressTicks = 0;
+        noApproachTicks = 0;
         calcFailedTicks = 0;
         if (needCleanup) {
             needsSegmentCleanup = true;
@@ -1026,10 +1066,15 @@ public final class CombatProcess extends BaritoneProcessHelper implements IComba
         retreating = false;
         currentTargetId = -1;
         currentTargetLastHealth = -1.0f;
+        currentTargetBestDist = Double.POSITIVE_INFINITY;
         currentTargetName = "";
         currentTactic = Tactic.IDLE;
         noProgressTicks = 0;
+        noApproachTicks = 0;
         calcFailedTicks = 0;
+        lastStalledTargetId = -1;
+        lastStalledNoProgressTicks = 0;
+        lastStalledTick = Long.MIN_VALUE;
         retaliationUntil.clear();
         blacklistedUntil.clear();
         recentKillLocations.clear();

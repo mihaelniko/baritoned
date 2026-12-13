@@ -2327,6 +2327,62 @@ public final class Settings {
      */
     public final Setting<Integer> rideReplanIntervalTicks = new Setting<>(20);
 
+    // ---- Continuous Human-Mode Diamond Mining Loop (#diamondloop) ----
+
+    /**
+     * Target underground Y-level for continuous diamond branch mining in {@code #diamondloop}
+     * (default {@code -54} stays just above the MC 26.3 Y=-55 cave lava ocean while maintaining high diamond density).
+     */
+    public final Setting<Integer> diamondLoopTargetY = new Setting<>(-54);
+
+    /**
+     * Target underground Y-level for iron gathering phases in {@code #diamondloop} (MC 26.3 peak iron elevation is Y=16).
+     */
+    public final Setting<Integer> diamondLoopIronTargetY = new Setting<>(16);
+
+    /**
+     * Spacing in blocks between alternating side branches in {@code #diamondloop}.
+     */
+    public final Setting<Integer> diamondLoopBranchSpacing = new Setting<>(4);
+
+    /**
+     * Length in blocks of each alternating side branch in {@code #diamondloop}.
+     */
+    public final Setting<Integer> diamondLoopBranchLength = new Setting<>(32);
+
+    /**
+     * Allow {@code #diamondloop} to craft a Diamond Pickaxe once carried diamonds meet
+     * {@link #diamondLoopDiamondPickaxeReserve} for faster deepslate mining and longer self-sustainment.
+     */
+    public final Setting<Boolean> diamondLoopCraftDiamondPickaxe = new Setting<>(true);
+
+    /**
+     * Minimum diamonds required in inventory before {@code #diamondloop} spends 3 diamonds on a Diamond Pickaxe.
+     */
+    public final Setting<Integer> diamondLoopDiamondPickaxeReserve = new Setting<>(5);
+
+    /**
+     * Allow {@code #diamondloop} to craft Iron Armor progressively from surplus iron for cave survival.
+     */
+    public final Setting<Boolean> diamondLoopCraftArmor = new Setting<>(true);
+
+    /**
+     * Allow {@code #diamondloop} to craft a Shield as soon as iron and wood are available.
+     */
+    public final Setting<Boolean> diamondLoopCraftShield = new Setting<>(true);
+
+    /**
+     * Automatically toss excess low-value mining clutter (extra cobbled deepslate, cobblestone, tuff,
+     * gravel, granite, diorite, andesite, dirt, rotten flesh) when inventory slots run low during {@code #diamondloop}.
+     */
+    public final Setting<Boolean> diamondLoopAutoDiscardJunk = new Setting<>(true);
+
+    /**
+     * Default {@code #human} preset ({@code "stealth"}, {@code "casual"}, or {@code "cautious"})
+     * automatically applied by {@code #diamondloop} when {@link #humanMode} is not yet enabled.
+     */
+    public final Setting<String> diamondLoopHumanPreset = new Setting<>("cautious");
+
     /**
      * A map of lowercase setting field names to their respective setting
      */
