@@ -22,6 +22,7 @@ import baritone.api.pathing.calc.IPath;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalInverted;
 import baritone.api.pathing.goals.GoalRunAway;
+import baritone.api.pathing.movement.ActionCosts;
 import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.SettingsUtil;
 import baritone.cache.CachedWorld;
@@ -73,6 +74,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
     private double activeWeight;
     private int activeSearchIter;
     private boolean inconsEnabled;
+    private boolean admissiblePruning;
     private int currentNodeId;
     private int currentX;
     private int currentY;
@@ -182,6 +184,10 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
             schedule = new double[]{w0, 1.0};
         }
         this.inconsEnabled = araEnabled;
+        // Admissible g+h pruning is only sound when real step costs cannot drop below the standard heuristic
+        // (i.e., no Favoring < 1.0 discounts and no speed effects faster than base sprint cost).
+        this.admissiblePruning = !isFavoring
+                && calcContext.sprintOneBlockCost >= ActionCosts.SPRINT_ONE_BLOCK_COST - 1e-6;
 
         // Compute HPA* macro corridor off the main thread for long-distance goals when ARA* is active
         if (araEnabled && autoComputeHpa && hpaGuidance == null && Baritone.settings().useHpaStar.value && calcContext.bsi != null) {
@@ -192,7 +198,8 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
                         ChunkColumnAccess.fromBlockStateInterface(calcContext.bsi, cw),
                         startX, startY, startZ,
                         goal,
-                        Math.max(16, Baritone.settings().hpaMinDistance.value)
+                        Math.max(16, Baritone.settings().hpaMinDistance.value),
+                        () -> this.cancelRequested
                 );
             }
         }
@@ -252,10 +259,11 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
                 // Upper-bound pruning: pass at current weight is complete once f_w(current) >= f_w(incumbent)
                 if (incumbentGoalId != -1) {
                     double poppedF = curG + weight * curEffH;
-                    double incumbentWeightedF = incumbentG + weight * effectiveH(incumbentGoalId, incumbentH, weight);
+                    // Goal nodes have h == 0; never inflate incumbent bound with off-corridor HPA* penalty.
+                    double incumbentWeightedF = incumbentG + weight * incumbentH;
                     if (poppedF >= incumbentWeightedF - minimumImprovement) {
                         // Preserve curId for subsequent lower-weight passes if it can still improve the admissible bound
-                        if (curG + curH < incumbentF - minimumImprovement) {
+                        if (!admissiblePruning || curG + curH < incumbentF - minimumImprovement) {
                             byte flags = arena.flags(curId);
                             if ((flags & NodeArena.FLAG_IN_INCONS) == 0) {
                                 arena.setFlags(curId, (byte) (flags | NodeArena.FLAG_IN_INCONS));
@@ -339,7 +347,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
                 if ((flags & (NodeArena.FLAG_IN_INCONS | NodeArena.FLAG_REBUILD_QUEUED)) != 0) {
                     continue;
                 }
-                if (g + h >= incumbentF - minimumImprovement) {
+                if (admissiblePruning && g + h >= incumbentF - minimumImprovement) {
                     continue;
                 }
                 arena.setFlags(id, (byte) (flags | NodeArena.FLAG_REBUILD_QUEUED));
@@ -354,7 +362,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
                 arena.setFlags(id, (byte) (flags & ~(NodeArena.FLAG_IN_INCONS | NodeArena.FLAG_REBUILD_QUEUED)));
                 double g = arena.g(id);
                 double h = arena.h(id);
-                if (g + h < incumbentF - minimumImprovement) {
+                if (!admissiblePruning || g + h < incumbentF - minimumImprovement) {
                     openSet.appendRaw(id, heapKey(g, effectiveH(id, h, nextWeight), nextWeight));
                 }
             }
@@ -383,10 +391,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
                     numNodes, goal, calcContext
             ));
         }
-        System.out.println(numMoves + " movements considered");
-        System.out.println("Open set size: " + openSet.size());
-        System.out.println("PathNode map size: " + mapSize());
-        System.out.println((int) (numNodes * 1.0 / ((System.currentTimeMillis() - startTime) / 1000F)) + " nodes per second");
+        logDebug(numMoves + " movements considered; openSet=" + openSet.size() + " mapSize=" + mapSize());
         Optional<IPath> result = bestSoFar(true, numNodes);
         if (result.isPresent()) {
             logDebug("Took " + (System.currentTimeMillis() - startTime) + "ms, " + numMoves + " movements considered");
@@ -466,7 +471,7 @@ public final class AStarPathFinder extends AbstractNodeCostSearch implements Mov
                 if (!inconsEnabled) {
                     arena.setClosed(neighborId, 0);
                 }
-                if (incumbentGoalId == -1 || tentativeG + neighborH < incumbentF - minimumImprovement) {
+                if (incumbentGoalId == -1 || !admissiblePruning || tentativeG + neighborH < incumbentF - minimumImprovement) {
                     activeOpenSet.insert(neighborId, heapKey(tentativeG, effectiveH(neighborId, neighborH, activeWeight), activeWeight));
                 }
             }

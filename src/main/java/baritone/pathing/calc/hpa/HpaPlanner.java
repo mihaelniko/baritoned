@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * Bounded abstract A* planner over the chunk-portal {@link HpaGraph}.
@@ -68,6 +69,22 @@ public final class HpaPlanner {
         if (goal instanceof GoalInverted || goal instanceof GoalRunAway) {
             return null;
         }
+        return planForGoal(graph, provider, startX, startY, startZ, goal, minHorizontalDistance, null);
+    }
+
+    public static HpaGuidance planForGoal(
+            HpaGraph graph,
+            ChunkColumnAccess.Provider provider,
+            int startX,
+            int startY,
+            int startZ,
+            Goal goal,
+            int minHorizontalDistance,
+            BooleanSupplier cancelled
+    ) {
+        if (graph == null || provider == null || goal == null) {
+            return null;
+        }
         int gx;
         int gy = 0;
         int gz;
@@ -96,7 +113,7 @@ public final class HpaPlanner {
             return null;
         }
 
-        return plan(graph, provider, startX, startY, startZ, gx, gy, gz, hasY, DEFAULT_MAX_PORTALS, DEFAULT_TIMEOUT_MS);
+        return plan(graph, provider, startX, startY, startZ, gx, gy, gz, hasY, DEFAULT_MAX_PORTALS, DEFAULT_TIMEOUT_MS, cancelled);
     }
 
     public static HpaGuidance plan(
@@ -111,6 +128,23 @@ public final class HpaPlanner {
             boolean goalHasY,
             int maxExpandedPortals,
             long timeoutMs
+    ) {
+        return plan(graph, provider, startX, startY, startZ, goalX, goalY, goalZ, goalHasY, maxExpandedPortals, timeoutMs, null);
+    }
+
+    public static HpaGuidance plan(
+            HpaGraph graph,
+            ChunkColumnAccess.Provider provider,
+            int startX,
+            int startY,
+            int startZ,
+            int goalX,
+            int goalY,
+            int goalZ,
+            boolean goalHasY,
+            int maxExpandedPortals,
+            long timeoutMs,
+            BooleanSupplier cancelled
     ) {
         int scx = startX >> 4;
         int scz = startZ >> 4;
@@ -189,8 +223,10 @@ public final class HpaPlanner {
 
         int expanded = 0;
         while (!open.isEmpty() && expanded < maxExpandedPortals) {
-            if (expanded > 0 && (expanded & 63) == 0 && System.currentTimeMillis() >= deadline) {
-                break;
+            if (expanded > 0 && (expanded & 63) == 0) {
+                if ((cancelled != null && cancelled.getAsBoolean()) || System.currentTimeMillis() >= deadline) {
+                    break;
+                }
             }
             double poppedKey = open.peekMinKey();
             int curSid = open.removeLowestNodeId();
@@ -320,6 +356,10 @@ public final class HpaPlanner {
             }
         }
 
+        if (cancelled != null && cancelled.getAsBoolean()) {
+            return null;
+        }
+
         boolean reached = bestGoalState != -1;
         int endState;
         double totalCost;
@@ -327,6 +367,12 @@ public final class HpaPlanner {
             endState = bestGoalState;
             totalCost = bestGoalCost;
         } else if (bestFrontierState != -1 && (startMacroH - bestFrontierH) >= MIN_FRONTIER_PROGRESS_COST) {
+            // Do not steer toward a surface-only frontier when the goal is deep underground / far off in Y
+            if (goalHasY
+                    && Math.abs(startY - goalY) > 16
+                    && Math.abs(statePortal[bestFrontierState].y - goalY) > 16) {
+                return null;
+            }
             endState = bestFrontierState;
             totalCost = gCost[endState] + bestFrontierH;
         } else {

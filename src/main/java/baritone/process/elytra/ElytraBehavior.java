@@ -28,6 +28,7 @@ import baritone.api.utils.*;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.MovementHelper;
 import baritone.process.ElytraProcess;
+import baritone.process.combat.ArmorAndTotemEvaluator;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.IRenderer;
 import baritone.utils.PathRenderer;
@@ -462,8 +463,12 @@ public final class ElytraBehavior implements Helper {
         if (ctx.world() == null) {
             return;
         }
+        final Level primaryWorld = BaritoneAPI.getProvider().getPrimaryBaritone().getPlayerContext().world();
+        if (primaryWorld == null) {
+            return;
+        }
         final DimensionType thisPlayerDimension = ctx.world().dimensionType();
-        final DimensionType currentRenderViewDimension = BaritoneAPI.getProvider().getPrimaryBaritone().getPlayerContext().world().dimensionType();
+        final DimensionType currentRenderViewDimension = primaryWorld.dimensionType();
         if (thisPlayerDimension != currentRenderViewDimension) {
             return;
         }
@@ -1554,6 +1559,9 @@ public final class ElytraBehavior implements Helper {
             return false;
         }
         ItemStack currentChest = ctx.player().getItemBySlot(EquipmentSlot.CHEST);
+        if (ArmorAndTotemEvaluator.hasCurseOfBinding(currentChest)) {
+            return false;
+        }
         if (!currentChest.isEmpty() && !ElytraInventoryHelper.isUsableGlider(currentChest, 0)) {
             this.savedChestplateInvSlot = goodSlot;
         }

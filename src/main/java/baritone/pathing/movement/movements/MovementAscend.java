@@ -153,18 +153,36 @@ public class MovementAscend extends Movement {
             walk += context.jumpPenalty;
         }
 
-        double totalCost = walk + additionalPlacementCost;
+        double totalCost = walk + additionalPlacementCost + context.additionalWalkOnCost(destX, y, destZ, toPlace);
         // start with srcUp2 since we already have its state
         // includeFalling isn't needed because of the falling check above -- if srcUp3 is falling we will have already exited with COST_INF if we'd actually have to break it
-        totalCost += MovementHelper.getMiningDurationTicks(context, x, y + 2, z, srcUp2, false);
+        double mine1 = MovementHelper.getMiningDurationTicks(context, x, y + 2, z, srcUp2, false);
+        if (mine1 >= COST_INF) {
+            return COST_INF;
+        }
+        double mine2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, false);
+        if (mine2 >= COST_INF) {
+            return COST_INF;
+        }
+        double mine3 = MovementHelper.getMiningDurationTicks(context, destX, y + 2, destZ, true);
+        if (mine3 >= COST_INF) {
+            return COST_INF;
+        }
+        if (MovementHelper.isWater(srcDown) && !MovementHelper.mustBeSolidToWalkOn(context, x, y - 1, z, srcDown)) {
+            // Mining while floating off the ground in deep water incurs vanilla's 5x off-ground break penalty
+            mine1 *= 5;
+            mine2 *= 5;
+            mine3 *= 5;
+        }
+        totalCost += mine1;
         if (totalCost >= COST_INF) {
             return COST_INF;
         }
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, false);
+        totalCost += mine2;
         if (totalCost >= COST_INF) {
             return COST_INF;
         }
-        totalCost += MovementHelper.getMiningDurationTicks(context, destX, y + 2, destZ, true);
+        totalCost += mine3;
         return totalCost;
     }
 
@@ -208,9 +226,8 @@ public class MovementAscend extends Movement {
 
             return state;
         }
+        state.setInput(Input.SNEAK, jumpingOnto.is(Blocks.MAGMA_BLOCK) && !MovementHelper.hasFrostWalker(ctx));
         MovementHelper.moveTowards(ctx, state, dest);
-
-        state.setInput(Input.SNEAK, Baritone.settings().allowWalkOnMagmaBlocks.value && jumpingOnto.is(Blocks.MAGMA_BLOCK) && !MovementHelper.hasFrostWalker(ctx));
 
         if (MovementHelper.isBottomSlab(jumpingOnto) && !MovementHelper.isBottomSlab(BlockStateInterface.get(ctx, src.below()))) {
             return state; // don't jump while walking from a non double slab into a bottom slab

@@ -91,12 +91,16 @@ public class MovementPillar extends Movement {
             return COST_INF;
         }
         BlockState srcUp = null;
-        if (MovementHelper.isWater(toBreak) && MovementHelper.isWater(fromState)
-                && !MovementHelper.isDownwardBubbleColumn(fromState)
-                && !MovementHelper.isDownwardBubbleColumn(toBreak)) {
+        if (MovementHelper.isWater(fromState)
+                && !MovementHelper.isDownwardBubbleColumn(fromState)) {
             srcUp = context.get(x, y + 1, z);
-            if (MovementHelper.isWater(srcUp) && !MovementHelper.isDownwardBubbleColumn(srcUp)) {
-                return LADDER_UP_ONE_COST; // allow ascending pillars of water, but only if we're already in one
+            if (MovementHelper.isWater(srcUp)
+                    && !MovementHelper.isDownwardBubbleColumn(srcUp)
+                    && !MovementHelper.isLava(toBreak)
+                    && !MovementHelper.isDownwardBubbleColumn(toBreak)
+                    && (MovementHelper.isWater(toBreak)
+                    || MovementHelper.canWalkThrough(context, x, y + 2, z, toBreak))) {
+                return LADDER_UP_ONE_COST; // allow swimming up water columns, including surfacing into air
             }
         }
         double placeCost = 0;
@@ -187,12 +191,13 @@ public class MovementPillar extends Movement {
             return state;
         }
         if (MovementHelper.isWater(fromDown) && MovementHelper.isWater(destState)) {
-            // stay centered while swimming up a water column
+            // stay centered while swimming up a water column (and actively hold JUMP to surface!)
             state.setTarget(new MovementState.MovementTarget(RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations()), false));
             Vec3 destCenter = VecUtils.getBlockPosCenter(dest);
             if (Math.abs(ctx.player().position().x - destCenter.x) > 0.2 || Math.abs(ctx.player().position().z - destCenter.z) > 0.2) {
                 state.setInput(Input.MOVE_FORWARD, true);
             }
+            state.setInput(Input.JUMP, true);
             if (ctx.playerFeet().equals(dest)) {
                 return state.setStatus(MovementStatus.SUCCESS);
             }
@@ -241,8 +246,15 @@ public class MovementPillar extends Movement {
                 // revise our target to both yaw and pitch if we're going to be moving forward
                 state.setTarget(new MovementState.MovementTarget(rotation, true));
             } else if (flatMotion < 0.05) {
-                // If our Y coordinate is above our goal, stop jumping
-                state.setInput(Input.JUMP, ctx.player().position().y < dest.getY());
+                // Under slewRateAiming, wait until pitch has slewed down toward src.below() before jumping repeatedly
+                boolean aimReady = !Baritone.settings().slewRateAiming.value
+                        || ctx.isLookingAt(src.below())
+                        || ctx.isLookingAt(src)
+                        || Math.abs(ctx.playerRotations().getPitch() - rotation.getPitch()) <= 18.0f;
+                if (aimReady) {
+                    // If our Y coordinate is above our goal, stop jumping
+                    state.setInput(Input.JUMP, ctx.player().position().y < dest.getY());
+                }
             }
 
 

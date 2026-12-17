@@ -80,6 +80,8 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
     private final Long2ObjectOpenHashMap<Item> saplingReplantMemory = new Long2ObjectOpenHashMap<>();
     private final LongOpenHashSet unreachableBlacklist = new LongOpenHashSet();
     private List<BlockPos> lastTargetedPositions = Collections.emptyList();
+    private long inReachTargetKey = Long.MIN_VALUE;
+    private int inReachStuckTicks;
 
     private static final List<Item> FARMLAND_PLANTABLE = Arrays.asList(
             Items.BEETROOT_SEEDS,
@@ -190,6 +192,46 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
         this.locations = null;
         this.unreachableBlacklist.clear();
         this.lastTargetedPositions = Collections.emptyList();
+        this.inReachTargetKey = Long.MIN_VALUE;
+        this.inReachStuckTicks = 0;
+    }
+
+    private boolean tickInReachStuck(BlockPos target) {
+        long k = target.asLong();
+        if (k == inReachTargetKey) {
+            inReachStuckTicks++;
+            if (inReachStuckTicks > 40) {
+                unreachableBlacklist.add(k);
+                inReachTargetKey = Long.MIN_VALUE;
+                inReachStuckTicks = 0;
+                logDebug("In-reach farm action stalled at " + target + ", blacklisting");
+                return true;
+            }
+        } else {
+            inReachTargetKey = k;
+            inReachStuckTicks = 1;
+        }
+        return false;
+    }
+
+    private void selectSafeHarvestSlot() {
+        // Avoid holding placeable blocks, buckets, bonemeal, or tools with right-click side effects when picking berries
+        var inv = ctx.player().getInventory();
+        ItemStack held = inv.getSelectedItem();
+        if (held.isEmpty() || (!(held.getItem() instanceof net.minecraft.world.item.BlockItem)
+                && held.getItem() != Items.BONE_MEAL
+                && !(held.getItem() instanceof net.minecraft.world.item.BucketItem))) {
+            return;
+        }
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || (!(st.getItem() instanceof net.minecraft.world.item.BlockItem)
+                    && st.getItem() != Items.BONE_MEAL
+                    && !(st.getItem() instanceof net.minecraft.world.item.BucketItem))) {
+                inv.setSelectedSlot(i);
+                return;
+            }
+        }
     }
 
     private boolean isPlantable(ItemStack stack) {
@@ -254,9 +296,9 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             }
         }
 
-        if (Baritone.settings().mineGoalUpdateInterval.value != 0
-                && tickCount++ % Baritone.settings().mineGoalUpdateInterval.value == 0
-                && scanInFlight.compareAndSet(false, true)) {
+        int scanInterval = Baritone.settings().mineGoalUpdateInterval.value;
+        boolean needScan = (locations == null) || (scanInterval != 0 && tickCount++ % scanInterval == 0);
+        if (needScan && scanInFlight.compareAndSet(false, true)) {
             ArrayList<Block> scan = new ArrayList<>(CLASSIC_HARVEST_BLOCKS);
             if (modernCrops) {
                 scan.addAll(MODERN_HARVEST_BLOCKS);
@@ -314,7 +356,8 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
                 if (airAbove) {
                     openFarmland.add(pos);
                 }
-                // Detect pre-existing trampled dirt inside an existing farmland plot
+                // Detect pre-existing trampled dirt strictly inside an existing farmland plot
+                // (never convert walkways like DIRT_PATH or outer lawn GRASS_BLOCK into farmland).
                 if (Baritone.settings().farmAutoHoe.value && replantCrops) {
                     for (Direction dir : Direction.Plane.HORIZONTAL) {
                         BlockPos adj = pos.relative(dir);
@@ -323,21 +366,17 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
                             continue;
                         }
                         Block adjBlock = ctx.world().getBlockState(adj).getBlock();
-                        if (!FarmCropHelper.isTillableSoil(adjBlock)
+                        if (adjBlock != Blocks.DIRT
                                 || !(ctx.world().getBlockState(adj.above()).getBlock() instanceof AirBlock)) {
                             continue;
                         }
                         int farmlandNeighbors = 0;
-                        boolean hasWaterNeighbor = false;
                         for (Direction d2 : Direction.Plane.HORIZONTAL) {
-                            Block nb = ctx.world().getBlockState(adj.relative(d2)).getBlock();
-                            if (nb == Blocks.FARMLAND) {
+                            if (ctx.world().getBlockState(adj.relative(d2)).getBlock() == Blocks.FARMLAND) {
                                 farmlandNeighbors++;
-                            } else if (nb == Blocks.WATER) {
-                                hasWaterNeighbor = true;
                             }
                         }
-                        if (farmlandNeighbors >= 2 || (farmlandNeighbors >= 1 && hasWaterNeighbor && adjBlock == Blocks.DIRT)) {
+                        if (farmlandNeighbors >= 3) {
                             knownFarmland.add(adjKey);
                         }
                     }
@@ -391,7 +430,12 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             if (FarmCropHelper.isImmatureCrop(state, modernCrops)) {
                 hasImmatureCrop = true;
             }
-            if (Baritone.settings().farmUseBonemeal.value && block instanceof BonemealableBlock ig) {
+            if (Baritone.settings().farmUseBonemeal.value
+                    && block instanceof BonemealableBlock ig
+                    && block != Blocks.SWEET_BERRY_BUSH
+                    && block != Blocks.BAMBOO
+                    && block != Blocks.CAVE_VINES
+                    && block != Blocks.CAVE_VINES_PLANT) {
                 if (ig.isValidBonemealTarget(ctx.world(), pos, state, BonemealSource.INTERACTION)
                         && ig.isBonemealSuccess(ctx.world(), ctx.world().getRandom(), pos, state, BonemealSource.INTERACTION)) {
                     bonemealable.add(pos);
@@ -399,15 +443,15 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             }
         }
 
-        // Auto-hoe trample repair on remembered farmland spots
+        // Auto-hoe trample repair ONLY on remembered farmland spots turned back to plain DIRT (never DIRT_PATH walkways)
         if (Baritone.settings().farmAutoHoe.value && replantCrops) {
             for (long packed : knownFarmland) {
                 BlockPos pos = BlockPos.of(packed);
                 if (!inBounds(pos, selection) || unreachableBlacklist.contains(packed)) {
                     continue;
                 }
-                BlockState s = ctx.world().getBlockState(pos);
-                if (FarmCropHelper.isTillableSoil(s.getBlock())
+                Block b = ctx.world().getBlockState(pos).getBlock();
+                if (b == Blocks.DIRT
                         && ctx.world().getBlockState(pos.above()).getBlock() instanceof AirBlock) {
                     toHoe.add(pos);
                 }
@@ -429,11 +473,25 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
         }
 
         BetterBlockPos playerPos = ctx.playerFeet();
+        BlockPos sweepOrigin = center != null ? center : playerPos;
         if (Baritone.settings().farmSerpentineSweep.value) {
-            toBreak = FarmCropHelper.orderSerpentine(toBreak, playerPos, 2);
-            toRightClickHarvest = FarmCropHelper.orderSerpentine(toRightClickHarvest, playerPos, 2);
-            openFarmland = FarmCropHelper.orderSerpentine(openFarmland, playerPos, 2);
-            toHoe = FarmCropHelper.orderSerpentine(toHoe, playerPos, 2);
+            toBreak = FarmCropHelper.orderSerpentine(toBreak, sweepOrigin, 2);
+            toRightClickHarvest = FarmCropHelper.orderSerpentine(toRightClickHarvest, sweepOrigin, 2);
+            openFarmland = FarmCropHelper.orderSerpentine(openFarmland, sweepOrigin, 2);
+            toHoe = FarmCropHelper.orderSerpentine(toHoe, sweepOrigin, 2);
+        }
+        // Always harvest Chorus Flowers before Chorus Plant stems so flowers aren't lost
+        if (toBreak.size() > 1) {
+            boolean hasChorusFlower = false;
+            for (BlockPos p : toBreak) {
+                if (ctx.world().getBlockState(p).getBlock() == Blocks.CHORUS_FLOWER) {
+                    hasChorusFlower = true;
+                    break;
+                }
+            }
+            if (hasChorusFlower) {
+                toBreak.sort(Comparator.comparingInt(p -> ctx.world().getBlockState(p).getBlock() == Blocks.CHORUS_FLOWER ? 0 : 1));
+            }
         }
 
         baritone.getInputOverrideHandler().clearAllKeys();
@@ -446,6 +504,9 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             }
             Optional<Rotation> rot = RotationUtils.reachable(ctx, pos);
             if (rot.isPresent() && isSafeToCancel) {
+                if (tickInReachStuck(pos)) {
+                    continue;
+                }
                 baritone.getLookBehavior().updateTarget(rot.get(), true);
                 MovementHelper.switchToBestToolFor(ctx, ctx.world().getBlockState(pos));
                 if (ctx.isLookingAt(pos)) {
@@ -462,6 +523,10 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             }
             Optional<Rotation> rot = RotationUtils.reachable(ctx, pos);
             if (rot.isPresent() && isSafeToCancel) {
+                if (tickInReachStuck(pos)) {
+                    continue;
+                }
+                selectSafeHarvestSlot();
                 baritone.getLookBehavior().updateTarget(rot.get(), true);
                 if (ctx.isLookingAt(pos)) {
                     baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
@@ -478,11 +543,17 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             Optional<Rotation> rot = RotationUtils.reachableOffset(ctx, pos,
                     new Vec3(pos.getX() + 0.5, pos.getY() + 1, pos.getZ() + 0.5), blockReachDistance, false);
             if (rot.isPresent() && isSafeToCancel && baritone.getInventoryBehavior().throwaway(true, FarmCropHelper::isHoe)) {
-                baritone.getLookBehavior().updateTarget(rot.get(), true);
-                if (ctx.isLookingAt(pos)) {
-                    baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
+                HitResult result = RayTraceUtils.rayTraceTowards(ctx.player(), rot.get(), blockReachDistance);
+                if (result instanceof BlockHitResult bhr && bhr.getDirection() == Direction.UP) {
+                    if (tickInReachStuck(pos)) {
+                        continue;
+                    }
+                    baritone.getLookBehavior().updateTarget(rot.get(), true);
+                    if (ctx.isLookingAt(pos)) {
+                        baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
+                    }
+                    return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
                 }
-                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
         }
 
@@ -510,6 +581,9 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             if (selected) {
                 HitResult result = RayTraceUtils.rayTraceTowards(ctx.player(), rot.get(), blockReachDistance);
                 if (result instanceof BlockHitResult bhr && bhr.getDirection() == Direction.UP) {
+                    if (tickInReachStuck(pos)) {
+                        continue;
+                    }
                     baritone.getLookBehavior().updateTarget(rot.get(), true);
                     if (ctx.isLookingAt(pos)) {
                         baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
@@ -532,11 +606,17 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
                     new Vec3(soil.getX() + 0.5, soil.getY() + 1, soil.getZ() + 0.5), blockReachDistance, false);
             if (rot.isPresent() && isSafeToCancel
                     && baritone.getInventoryBehavior().throwaway(true, s -> !s.isEmpty() && s.getItem() == sapling)) {
-                baritone.getLookBehavior().updateTarget(rot.get(), true);
-                if (ctx.isLookingAt(soil)) {
-                    baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
+                HitResult result = RayTraceUtils.rayTraceTowards(ctx.player(), rot.get(), blockReachDistance);
+                if (result instanceof BlockHitResult bhr && bhr.getDirection() == Direction.UP) {
+                    if (tickInReachStuck(soil)) {
+                        continue;
+                    }
+                    baritone.getLookBehavior().updateTarget(rot.get(), true);
+                    if (ctx.isLookingAt(soil)) {
+                        baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
+                    }
+                    return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
                 }
-                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
         }
 
@@ -578,6 +658,9 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
                 return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
         }
+
+        inReachTargetKey = Long.MIN_VALUE;
+        inReachStuckTicks = 0;
 
         if (calcFailed) {
             if (!lastTargetedPositions.isEmpty()) {
@@ -644,7 +727,7 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
         }
         if (baritone.getInventoryBehavior().throwaway(false, this::isBoneMeal)) {
             for (BlockPos pos : bonemealable) {
-                goalz.add(new GoalBlock(pos));
+                goalz.add(new GoalGetToBlock(pos));
                 trackedTargets.add(pos);
             }
         }
@@ -652,8 +735,9 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
             if (entity instanceof ItemEntity ei && entity.onGround()
                     && PICKUP_DROPPED.contains(ei.getItem().getItem())) {
                 BetterBlockPos dropPos = new BetterBlockPos(entity.position().x, entity.position().y + 0.1, entity.position().z);
-                if (inBounds(dropPos, selection)) {
+                if (inBounds(dropPos, selection) && !unreachableBlacklist.contains(dropPos.asLong())) {
                     goalz.add(new GoalBlock(dropPos));
+                    trackedTargets.add(dropPos);
                 }
             }
         }
@@ -672,7 +756,7 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
         return new PathingCommandContext(
                 new GoalComposite(goalz.toArray(new Goal[0])),
                 PathingCommandType.SET_GOAL_AND_PATH,
-                new FarmCalculationContext(baritone)
+                () -> new FarmCalculationContext(baritone)
         );
     }
 
@@ -699,8 +783,13 @@ public final class FarmProcess extends BaritoneProcessHelper implements IFarmPro
     public void onLostControl() {
         active = false;
         locations = null;
+        cropMemory.clear();
+        knownFarmland.clear();
+        saplingReplantMemory.clear();
         unreachableBlacklist.clear();
         lastTargetedPositions = Collections.emptyList();
+        inReachTargetKey = Long.MIN_VALUE;
+        inReachStuckTicks = 0;
     }
 
     @Override

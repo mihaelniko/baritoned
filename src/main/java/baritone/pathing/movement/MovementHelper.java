@@ -121,14 +121,14 @@ public interface MovementHelper extends ActionCosts, Helper {
         // only pure liquids for now
         // waterlogged blocks can have closed bottom sides and such
         if (block instanceof LiquidBlock) {
-            if (directlyAbove || strictLiquidCheck) {
+            if (directlyAbove || strictLiquidCheck || block == Blocks.LAVA) {
                 return true;
             }
             int level = state.getValue(LiquidBlock.LEVEL);
             if (level == 0) {
                 return true; // source blocks like to flow horizontally
             }
-            // everything else will prefer flowing down
+            // everything else (non-lava falling water) will prefer flowing down
             return !(bsi.get0(x, y - 1, z).getBlock() instanceof LiquidBlock); // assume everything is in a static state
         }
         return !state.getFluidState().isEmpty();
@@ -410,7 +410,10 @@ public interface MovementHelper extends ActionCosts, Helper {
                 || (block instanceof CampfireBlock && state.getValue(CampfireBlock.LIT))
                 || block instanceof BaseFireBlock
                 || block == Blocks.END_PORTAL
-                || block == Blocks.COBWEB;
+                || block == Blocks.COBWEB
+                || block == Blocks.SCULK_SHRIEKER
+                || block == Blocks.SCULK_SENSOR
+                || block == Blocks.CALIBRATED_SCULK_SENSOR;
     }
 
     /**
@@ -446,7 +449,9 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (block instanceof AzaleaBlock) {
             return YES;
         }
-        if (block == Blocks.LADDER || (isClimbable(block) && Baritone.settings().allowVines.value)) { // TODO reconsider this
+        if (block == Blocks.LADDER
+                || (isClimbable(block) && block != Blocks.CAVE_VINES && block != Blocks.CAVE_VINES_PLANT
+                        && Baritone.settings().allowVines.value)) { // TODO reconsider this
             return YES;
         }
         if (block == Blocks.SCAFFOLDING) {
@@ -477,6 +482,9 @@ public interface MovementHelper extends ActionCosts, Helper {
                 return NO;
             }
             return YES;
+        }
+        if (block == Blocks.BUBBLE_COLUMN && state.getValue(BubbleColumnBlock.DRAG_DOWN)) {
+            return NO;
         }
         if (isWater(state) && !isWaterloggedSolidTop(state)) {
             return MAYBE;
@@ -715,6 +723,8 @@ public interface MovementHelper extends ActionCosts, Helper {
     static boolean isClimbable(Block block) {
         return block == Blocks.LADDER
             || block == Blocks.VINE
+            || block == Blocks.CAVE_VINES
+            || block == Blocks.CAVE_VINES_PLANT
             || block == Blocks.WEEPING_VINES
             || block == Blocks.WEEPING_VINES_PLANT
             || block == Blocks.TWISTING_VINES
@@ -730,8 +740,10 @@ public interface MovementHelper extends ActionCosts, Helper {
         if (keys == null || context.miningOwner != Thread.currentThread()) {
             return getMiningDurationTicks0(context, x, y, z, state, includeFalling);
         }
-        // y is shifted so it's never negative, which means the all ones key would need y=4095. no
         long key = ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y - context.minY) & 0xFFF);
+        if (key == -1L) {
+            return getMiningDurationTicks0(context, x, y, z, state, includeFalling);
+        }
         int slot = (int) ((key * 0x9E3779B97F4A7C15L) >>> (64 - CalculationContext.MINING_CACHE_BITS));
         double[] vals = includeFalling ? context.miningValsFalling : context.miningVals;
         if (keys[slot] == key) {
@@ -799,6 +811,9 @@ public interface MovementHelper extends ActionCosts, Helper {
         long[] keys = includeFalling ? buf.miningKeysFalling : buf.miningKeys;
         double[] vals = includeFalling ? buf.miningValsFalling : buf.miningVals;
         long key = ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y - context.minY) & 0xFFF);
+        if (key == -1L) {
+            return getMiningDurationTicks0Fast(context, buf, x, y, z, state, flags, includeFalling);
+        }
         int slot = (int) ((key * 0x9E3779B97F4A7C15L) >>> (64 - CalculationContext.MINING_CACHE_BITS));
         if (keys[slot] == key) {
             return vals[slot];
@@ -887,7 +902,7 @@ public interface MovementHelper extends ActionCosts, Helper {
         }
         if ((flags & PrecomputedData.IS_LIQUID_MASK) != 0) {
             if (state.getBlock() instanceof LiquidBlock) {
-                if (directlyAbove || strictLiquidCheck) {
+                if (directlyAbove || strictLiquidCheck || state.getBlock() == Blocks.LAVA) {
                     return true;
                 }
                 int level = state.getValue(LiquidBlock.LEVEL);
@@ -929,13 +944,94 @@ public interface MovementHelper extends ActionCosts, Helper {
         }
     }
 
+    /**
+     * Returns true when any cardinal neighbor of {@code feet} drops at least 3 blocks below {@code feet}
+     * (e.g. standing on a 1-wide bridge or ravine ledge where stepping sideways or sprinting while turning
+     * risks a lethal fall).
+     */
+    static boolean hasExposedDropNeighbor(IPlayerContext ctx, BlockPos feet) {
+        return hasDeepDropNeighbor(ctx, feet, 3);
+    }
+
+    /**
+     * Returns true when any cardinal neighbor of {@code pos} has no walkable floor within {@code minDrop}
+     * blocks below {@code pos} (e.g. {@code minDrop = 5} detects dangerous cavern/ravine ledges).
+     */
+    static boolean hasDeepDropNeighbor(IPlayerContext ctx, BlockPos pos, int minDrop) {
+        if (ctx == null || pos == null || ctx.world() == null || minDrop <= 0) {
+            return false;
+        }
+        BlockStateInterface bsi = new BlockStateInterface(ctx);
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        return isDeepDropColumn(ctx, bsi, x + 1, y, z, minDrop)
+                || isDeepDropColumn(ctx, bsi, x - 1, y, z, minDrop)
+                || isDeepDropColumn(ctx, bsi, x, y, z + 1, minDrop)
+                || isDeepDropColumn(ctx, bsi, x, y, z - 1, minDrop);
+    }
+
+    private static boolean isDeepDropColumn(IPlayerContext ctx, BlockStateInterface bsi, int x, int y, int z, int minDrop) {
+        if (!bsi.worldContainsLoadedChunk(x, z)) {
+            return false;
+        }
+        for (int d = 1; d <= minDrop; d++) {
+            BetterBlockPos p = new BetterBlockPos(x, y - d, z);
+            if (canWalkOn(ctx, p, bsi.get0(x, y - d, z))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns true when horizontal ground movement should hold {@link Input#SNEAK} so vanilla's
+     * crouch edge-clamp physically prevents inertia or slew-rate yaw lag from carrying the player
+     * off an adjacent cliff or ravine drop.
+     */
+    public static boolean shouldSneakOnLedge(
+            boolean onGround,
+            boolean inLiquid,
+            boolean deepDropNear,
+            boolean waitingForYaw,
+            boolean exposedLedge
+    ) {
+        if (!onGround || inLiquid) {
+            return false;
+        }
+        return deepDropNear || (waitingForYaw && exposedLedge);
+    }
+
+    /**
+     * Under slew-rate aiming without freeLook, pressing forward while still rotating away from the
+     * target walks sideways off narrow bridges and ravine ledges. Exposed ledges demand tight
+     * alignment (22 deg); normal ground waits when turning more than 45 deg.
+     */
+    public static boolean shouldWaitForYawAlignment(float yawErrDeg, boolean exposedLedge) {
+        return Math.abs(yawErrDeg) > (exposedLedge ? 22.0f : 45.0f);
+    }
+
     static void moveTowards(IPlayerContext ctx, MovementState state, BlockPos pos) {
-        state.setTarget(new MovementTarget(
-                RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
-                        VecUtils.getBlockPosCenter(pos),
-                        ctx.playerRotations()).withPitch(ctx.playerRotations().getPitch()),
-                false
-        )).setInput(Input.MOVE_FORWARD, true);
+        Rotation target = RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
+                VecUtils.getBlockPosCenter(pos),
+                ctx.playerRotations()).withPitch(ctx.playerRotations().getPitch());
+        state.setTarget(new MovementTarget(target, false));
+        // Under slew-rate aiming without freeLook, pressing forward while facing away from the
+        // target walks backward/sideways off ledges during the turn. Wait 1-2 ticks until aligned,
+        // and clamp onto the ledge with SNEAK so residual horizontal momentum cannot carry us off.
+        if (Baritone.settings().slewRateAiming.value && !Baritone.settings().freeLook.value && ctx.player().onGround()) {
+            boolean exposedLedge = hasExposedDropNeighbor(ctx, ctx.playerFeet());
+            float yawErr = Math.abs(Rotation.normalizeYaw(target.getYaw() - ctx.playerRotations().getYaw()));
+            if (shouldWaitForYawAlignment(yawErr, exposedLedge)) {
+                state.setInput(Input.MOVE_FORWARD, false);
+                state.setInput(Input.SPRINT, false);
+                if (shouldSneakOnLedge(true, ctx.player().isInWater(), false, true, exposedLedge)) {
+                    state.setInput(Input.SNEAK, true);
+                }
+                return;
+            }
+        }
+        state.setInput(Input.MOVE_FORWARD, true);
     }
 
     static void moveTowardsWithoutRotation(IPlayerContext ctx, MovementState state, float idealYaw) {
@@ -1071,13 +1167,25 @@ public interface MovementHelper extends ActionCosts, Helper {
     }
 
     static boolean openDoors(IPlayerContext ctx, MovementState state, BetterBlockPos from, BetterBlockPos to) {
-        Direction direction = Stream.of(Direction.values())
-                .filter(d -> from.relative(d).equals(to))
-                .findFirst()
-                .get();
+        int dx = to.x - from.x;
+        int dz = to.z - from.z;
+        Direction direction;
+        if (dx == 1 && dz == 0) {
+            direction = Direction.EAST;
+        } else if (dx == -1 && dz == 0) {
+            direction = Direction.WEST;
+        } else if (dx == 0 && dz == 1) {
+            direction = Direction.SOUTH;
+        } else if (dx == 0 && dz == -1) {
+            direction = Direction.NORTH;
+        } else {
+            return true;
+        }
 
-        for (BetterBlockPos pos : new BetterBlockPos[]{from, to, from.above(), to.above()}) {
-            Direction side = pos.equals(to) || pos.equals(to.above()) ? direction : direction.getOpposite();
+        BetterBlockPos[] positions = {from, to, from.above(), to.above()};
+        for (int i = 0; i < 4; i++) {
+            BetterBlockPos pos = positions[i];
+            Direction side = (i == 1 || i == 3) ? direction : direction.getOpposite();
             BlockState door = BlockStateInterface.get(ctx, pos);
             if (DoorBlock.isWoodenDoor(door) && !isDoorPassable(door, side)) {
                 Rotation rot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.calculateBlockCenter(ctx.world(), pos), ctx.playerRotations());
@@ -1176,7 +1284,9 @@ public interface MovementHelper extends ActionCosts, Helper {
                 if (wouldSneak) {
                     state.setInput(Input.SNEAK, true);
                 }
-                ((Baritone) baritone).getInventoryBehavior().selectThrowawayForLocation(true, placeAt.getX(), placeAt.getY(), placeAt.getZ());
+                if (!((Baritone) baritone).getInventoryBehavior().selectThrowawayForLocation(true, placeAt.getX(), placeAt.getY(), placeAt.getZ())) {
+                    return PlaceResult.ATTEMPTING;
+                }
                 return PlaceResult.READY_TO_PLACE;
             }
         }

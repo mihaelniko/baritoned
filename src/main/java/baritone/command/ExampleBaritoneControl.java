@@ -67,12 +67,32 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
         if ((settings.prefixControl.value && msg.startsWith(prefix)) || forceRun) {
             event.cancel();
             String commandStr = msg.substring(forceRun ? FORCE_COMMAND_PREFIX.length() : prefix.length());
-            if (!runCommand(commandStr) && !commandStr.trim().isEmpty()) {
+            if (!runCommand(commandStr) && !commandStr.trim().isEmpty() && !isRecognizedCommandInput(commandStr)) {
                 new CommandNotFoundException(CommandManager.expand(commandStr).first()).handle(null, null);
             }
         } else if ((settings.chatControl.value || settings.chatControlAnyway.value) && runCommand(msg)) {
             event.cancel();
         }
+    }
+
+    private boolean isRecognizedCommandInput(String raw) {
+        if (CommandManager.isMacroDefinitionCommand(raw)) {
+            return true;
+        }
+        List<CommandTokenizer.ChainSegment> chain = CommandTokenizer.splitChain(raw);
+        for (CommandTokenizer.ChainSegment seg : chain) {
+            String trimmed = seg.text.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String first = CommandManager.expand(trimmed).first();
+            if (this.manager.getCommand(first) != null
+                    || settings.byLowerName.containsKey(first.toLowerCase(Locale.US))
+                    || (this.manager instanceof CommandManager cm && cm.getMacroManager().hasMacro(first))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void logRanCommand(String command, String rest) {
@@ -104,6 +124,9 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
         }
         if (msg.isEmpty()) {
             return this.runCommand("help");
+        }
+        if (CommandManager.isMacroDefinitionCommand(msg)) {
+            return runSingleCommand(msg);
         }
         List<CommandTokenizer.ChainSegment> chain = CommandTokenizer.splitChain(msg);
         if (chain.size() > 1) {
@@ -154,7 +177,7 @@ public class ExampleBaritoneControl extends Behavior implements Helper {
                 if (setting.getName().equalsIgnoreCase(pair.first())) {
                     logRanCommand(command, rest);
                     try {
-                        this.manager.execute(String.format("set %s %s", setting.getName(), argc.getString()));
+                        this.manager.execute(String.format("set %s %s", setting.getName(), CommandTokenizer.quoteIfNeeded(argc.getString())));
                     } catch (CommandNotEnoughArgumentsException ignored) {} // The operation is safe
                     return true;
                 }

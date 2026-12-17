@@ -332,14 +332,29 @@ public final class ArmorAndTotemEvaluator {
             }
         }
 
-        if (preferShieldWhenHealthy && !holdingShield) {
-            // Only replace offhand with shield if offhand is empty or holds a non-urgent totem (when keepTotem=false)
-            boolean safeToReplace = currentOffhand == null || currentOffhand.isEmpty()
-                    || (holdingTotem && !keepTotemInOffhand && health > totemHealthThreshold + 3.0f && !imminentFatalDanger);
-            if (safeToReplace) {
-                int shieldSlot = WeaponSelector.findShieldSlot(inventory, itemSaver, itemSaverThreshold);
-                if (shieldSlot >= 0) {
-                    return new OffhandDecision(OffhandGoal.EQUIP_SHIELD, shieldSlot, false);
+        if (preferShieldWhenHealthy) {
+            boolean dyingOffhandShield = holdingShield && currentOffhand != null && currentOffhand.isDamageableItem()
+                    && (currentOffhand.getMaxDamage() - currentOffhand.getDamageValue()) <= 35;
+            if (!holdingShield || dyingOffhandShield) {
+                // Replace empty offhand, non-urgent totem (when keepTotem=false), OR a nearly broken shield
+                // with a healthy shield in inventory so Hard-Mode Creepers/Skeletons never shatter a 1-dur shield!
+                boolean safeToReplace = dyingOffhandShield
+                        || currentOffhand == null || currentOffhand.isEmpty()
+                        || (holdingTotem && !keepTotemInOffhand && health > totemHealthThreshold + 3.0f && !imminentFatalDanger);
+                if (safeToReplace) {
+                    int shieldSlot = WeaponSelector.findShieldSlot(inventory, itemSaver, itemSaverThreshold);
+                    if (shieldSlot >= 0) {
+                        ItemStack cand = inventory.get(shieldSlot);
+                        int curRem = (holdingShield && currentOffhand != null && currentOffhand.isDamageableItem())
+                                ? (currentOffhand.getMaxDamage() - currentOffhand.getDamageValue())
+                                : -1;
+                        int candRem = (cand != null && cand.isDamageableItem())
+                                ? (cand.getMaxDamage() - cand.getDamageValue())
+                                : Integer.MAX_VALUE;
+                        if (!holdingShield || candRem > curRem + 30) {
+                            return new OffhandDecision(OffhandGoal.EQUIP_SHIELD, shieldSlot, false);
+                        }
+                    }
                 }
             }
         }

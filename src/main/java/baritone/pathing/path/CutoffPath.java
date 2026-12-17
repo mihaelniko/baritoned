@@ -29,8 +29,10 @@ import java.util.List;
 public class CutoffPath extends PathBase {
 
     private final List<BetterBlockPos> path;
+    private final List<BetterBlockPos> unmodifiablePath;
 
     private final List<IMovement> movements;
+    private final List<IMovement> unmodifiableMovements;
 
     private final int numNodes;
 
@@ -38,7 +40,9 @@ public class CutoffPath extends PathBase {
 
     public CutoffPath(IPath prev, int firstPositionToInclude, int lastPositionToInclude) {
         path = prev.positions().subList(firstPositionToInclude, lastPositionToInclude + 1);
+        unmodifiablePath = Collections.unmodifiableList(path);
         movements = prev.movements().subList(firstPositionToInclude, lastPositionToInclude);
+        unmodifiableMovements = Collections.unmodifiableList(movements);
         numNodes = prev.getNumNodesConsidered();
         goal = prev.getGoal();
         sanityCheck();
@@ -55,12 +59,12 @@ public class CutoffPath extends PathBase {
 
     @Override
     public List<IMovement> movements() {
-        return Collections.unmodifiableList(movements);
+        return unmodifiableMovements;
     }
 
     @Override
     public List<BetterBlockPos> positions() {
-        return Collections.unmodifiableList(path);
+        return unmodifiablePath;
     }
 
     @Override

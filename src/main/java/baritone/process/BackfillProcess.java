@@ -54,14 +54,17 @@ public final class BackfillProcess extends BaritoneProcessHelper {
             Baritone.settings().backfill.value = false;
             return false;
         }
+        BlockPos feet = ctx.playerFeet();
         for (BlockPos pos : new ArrayList<>(blocksToReplace.keySet())) {
-            if (ctx.world().getChunk(pos) instanceof EmptyLevelChunk || !ctx.world().getBlockState(pos).isAir()) {
+            if (ctx.world().getChunk(pos) instanceof EmptyLevelChunk
+                    || !ctx.world().getBlockState(pos).isAir()
+                    || pos.distSqr(feet) > 36) {
                 blocksToReplace.remove(pos);
             }
         }
         amIBreakingABlockHMMMMMMM();
 
-        return !toFillIn().isEmpty();
+        return baritone.getInventoryBehavior().hasGenericThrowaway() && !toFillIn().isEmpty();
     }
 
     @Override
@@ -80,7 +83,9 @@ public final class BackfillProcess extends BaritoneProcessHelper {
                     return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
                 case ATTEMPTING:
                     // patience
-                    baritone.getLookBehavior().updateTarget(fake.getTarget().getRotation().get(), true);
+                    if (fake.getTarget().getRotation().isPresent()) {
+                        baritone.getLookBehavior().updateTarget(fake.getTarget().getRotation().get(), true);
+                    }
                     return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
                 default:
                     throw new IllegalStateException();
@@ -97,13 +102,16 @@ public final class BackfillProcess extends BaritoneProcessHelper {
     }
 
     public List<BlockPos> toFillIn() {
+        double reachSq = Math.pow(ctx.playerController().getBlockReachDistance() + 0.5, 2);
+        BlockPos feet = ctx.playerFeet();
         return blocksToReplace
                 .keySet()
                 .stream()
+                .filter(pos -> pos.distSqr(feet) <= reachSq)
                 .filter(pos -> ctx.world().getBlockState(pos).isAir())
                 .filter(pos -> baritone.getBuilderProcess().placementPlausible(pos, Blocks.DIRT.defaultBlockState()))
                 .filter(pos -> !partOfCurrentMovement(pos))
-                .sorted(Comparator.<BlockPos>comparingDouble(ctx.playerFeet()::distSqr).reversed())
+                .sorted(Comparator.<BlockPos>comparingDouble(feet::distSqr).reversed())
                 .collect(Collectors.toList());
     }
 

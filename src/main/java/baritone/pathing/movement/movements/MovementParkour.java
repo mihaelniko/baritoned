@@ -21,6 +21,9 @@ import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.Rotation;
+import baritone.api.utils.RotationUtils;
+import baritone.api.utils.VecUtils;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
@@ -34,6 +37,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.WaterFluid;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -52,6 +56,7 @@ public class MovementParkour extends Movement {
     private final double euclidDist;
     private boolean runwayBackedUp;
     private int runwayBackupTicks;
+    private int groundMissTicks;
 
     private MovementParkour(IBaritone baritone, BetterBlockPos src, int dist, Direction dir, boolean ascend) {
         super(baritone, src, src.relative(dir, dist).above(ascend ? 1 : 0), EMPTY, src.relative(dir, dist).below(ascend ? 0 : 1));
@@ -202,7 +207,7 @@ public class MovementParkour extends Movement {
                     res.x = destX;
                     res.y = y + 1;
                     res.z = destZ;
-                    res.cost = i * SPRINT_ONE_BLOCK_COST + context.jumpPenalty;
+                    res.cost = i * context.sprintOneBlockCost + context.jumpPenalty;
                     return;
                 }
                 break;
@@ -219,7 +224,7 @@ public class MovementParkour extends Movement {
                     res.x = destX;
                     res.y = y;
                     res.z = destZ;
-                    res.cost = costFromJumpDistance(i) + context.jumpPenalty;
+                    res.cost = costFromJumpDistance(context, i) + context.jumpPenalty;
                     return;
                 }
                 break;
@@ -262,7 +267,7 @@ public class MovementParkour extends Movement {
                     res.x = destX;
                     res.y = y;
                     res.z = destZ;
-                    res.cost = costFromJumpDistance(i) + placeCost + context.jumpPenalty;
+                    res.cost = costFromJumpDistance(context, i) + placeCost + context.jumpPenalty;
                     return;
                 }
             }
@@ -274,16 +279,16 @@ public class MovementParkour extends Movement {
         return !MovementHelper.avoidWalkingInto(bsi.get0(x, y, z)) && !MovementHelper.avoidWalkingInto(bsi.get0(x, y + 1, z));
     }
 
-    private static double costFromJumpDistance(int dist) {
+    private static double costFromJumpDistance(CalculationContext context, int dist) {
         switch (dist) {
             case 2:
-                return WALK_ONE_BLOCK_COST * 2; // IDK LOL
+                return context.walkOneBlockCost * 2;
             case 3:
-                return WALK_ONE_BLOCK_COST * 3;
+                return context.walkOneBlockCost * 3;
             case 4:
-                return SPRINT_ONE_BLOCK_COST * 4;
+                return context.sprintOneBlockCost * 4;
             case 5:
-                return SPRINT_ONE_BLOCK_COST * 5;
+                return context.sprintOneBlockCost * 5;
             default:
                 throw new IllegalStateException("LOL " + dist);
         }
@@ -371,7 +376,7 @@ public class MovementParkour extends Movement {
                             res.x = destX;
                             res.y = landingY;
                             res.z = destZ;
-                            res.cost = costFromJumpDistance(i) + context.fallCost(drop) + context.jumpPenalty;
+                            res.cost = costFromJumpDistance(context, i) + context.fallCost(drop) + context.jumpPenalty;
                             return;
                         }
                     }
@@ -459,20 +464,21 @@ public class MovementParkour extends Movement {
                 res.x = d2X;
                 res.y = y + 1;
                 res.z = d2Z;
-                res.cost = 2.0 * SQRT_2 * SPRINT_ONE_BLOCK_COST + JUMP_ONE_BLOCK_COST + context.jumpPenalty;
+                res.cost = 2.0 * SQRT_2 * context.sprintOneBlockCost + JUMP_ONE_BLOCK_COST + context.jumpPenalty;
             }
             return;
         }
 
-        // Diagonal flat landing (dy = 0)
+        // Diagonal flat landing (dy = 0): 2.83-block jump requires sprinting for reliable clearance
         BlockState d2Down = context.get(d2X, y - 1, d2Z);
-        if (d2Down.getBlock() != Blocks.FARMLAND
+        if (context.canSprint
+                && d2Down.getBlock() != Blocks.FARMLAND
                 && MovementHelper.canWalkOn(context, d2X, y - 1, d2Z, d2Down)
                 && checkOvershootSafety(context.bsi, d2X + xDiff, y, d2Z + zDiff)) {
             res.x = d2X;
             res.y = y;
             res.z = d2Z;
-            res.cost = 2.0 * SQRT_2 * (context.canSprint ? SPRINT_ONE_BLOCK_COST : WALK_ONE_BLOCK_COST) + context.jumpPenalty;
+            res.cost = 2.0 * SQRT_2 * context.sprintOneBlockCost + context.jumpPenalty;
             return;
         }
 
@@ -495,7 +501,7 @@ public class MovementParkour extends Movement {
                         res.x = d2X;
                         res.y = landingY;
                         res.z = d2Z;
-                        res.cost = 2.0 * SQRT_2 * (context.canSprint ? SPRINT_ONE_BLOCK_COST : WALK_ONE_BLOCK_COST)
+                        res.cost = 2.0 * SQRT_2 * (context.canSprint ? context.sprintOneBlockCost : context.walkOneBlockCost)
                                 + context.fallCost(drop) + context.jumpPenalty;
                         return;
                     }
@@ -536,7 +542,7 @@ public class MovementParkour extends Movement {
             res.x = d3X;
             res.y = landingY;
             res.z = d3Z;
-            res.cost = 3.0 * SQRT_2 * SPRINT_ONE_BLOCK_COST + context.fallCost(2) + context.jumpPenalty;
+            res.cost = 3.0 * SQRT_2 * context.sprintOneBlockCost + context.fallCost(2) + context.jumpPenalty;
         }
     }
 
@@ -590,13 +596,22 @@ public class MovementParkour extends Movement {
     }
 
     @Override
+    public void reset() {
+        super.reset();
+        runwayBackedUp = false;
+        runwayBackupTicks = 0;
+        groundMissTicks = 0;
+    }
+
+    @Override
     public MovementState updateState(MovementState state) {
         super.updateState(state);
         if (state.getStatus() != MovementStatus.RUNNING) {
             return state;
         }
+        BetterBlockPos feet = ctx.playerFeet();
         int floorY = Math.min(src.y, dest.y);
-        if (ctx.playerFeet().y < floorY) {
+        if (feet.y < floorY) {
             // we have fallen below target floor
             logDebug("sorry");
             return state.setStatus(MovementStatus.UNREACHABLE);
@@ -604,48 +619,159 @@ public class MovementParkour extends Movement {
         if (!diagonal && !MovementHelper.openDoors(ctx, state, src, src.relative(direction))) {
             return state;
         }
-        if (euclidDist >= 2.8 || ascend || dest.y < src.y) {
+        boolean pastDestWalkable = !diagonal
+                && MovementHelper.canWalkOn(ctx, dest.relative(direction).below())
+                && MovementHelper.canWalkThrough(ctx, dest.relative(direction));
+        boolean sprintingMove = euclidDist >= 2.8 || ascend || dest.y < src.y;
+        if (sprintingMove) {
             state.setInput(Input.SPRINT, true);
         }
-        if (Baritone.settings().allowWalkOnMagmaBlocks.value && ctx.world().getBlockState(ctx.playerFeet().below()).is(Blocks.MAGMA_BLOCK)) {
+        if (ctx.world().getBlockState(feet.below()).is(Blocks.MAGMA_BLOCK) && !MovementHelper.hasFrostWalker(ctx)) {
             state.setInput(Input.SNEAK, true);
         }
 
-        // Runway momentum check: if starting a long jump from standstill near front edge of src, back up briefly once
-        if (!runwayBackedUp && ctx.playerFeet().equals(src) && ctx.player().onGround() && (euclidDist >= 3.5 || (diagonal && ascend))) {
-            double vx = ctx.player().getDeltaMovement().x;
-            double vz = ctx.player().getDeltaMovement().z;
-            double horizSpeed = Math.hypot(vx, vz);
-            double relX = ctx.player().position().x - (src.x + 0.5);
-            double relZ = ctx.player().position().z - (src.z + 0.5);
-            double forwardProj = (relX * xStep + relZ * zStep) / Math.hypot(xStep, zStep);
-            if (horizSpeed < 0.12 && forwardProj > -0.2 && runwayBackupTicks < 8) {
+        // Check landing (including clean 1-block overshoot past dest on cardinal flat/descend jumps)
+        if (feet.equals(dest)) {
+            Block d = BlockStateInterface.getBlock(ctx, dest);
+            if (d == Blocks.VINE || d == Blocks.LADDER) {
+                return state.setStatus(MovementStatus.SUCCESS);
+            }
+            if (ctx.player().position().y - feet.getY() < 0.094) { // lilypads
+                return state.setStatus(MovementStatus.SUCCESS);
+            }
+        } else if (!diagonal && ctx.player().onGround()
+                && feet.equals(dest.relative(direction))
+                && MovementHelper.canWalkOn(ctx, feet.below())) {
+            return state.setStatus(MovementStatus.SUCCESS);
+        }
+
+        // Fail fast if we fell onto ground below src.y without reaching dest (e.g. missed descending parkour)
+        if (dest.y < src.y && ctx.player().onGround() && feet.y < src.y && !feet.equals(dest)) {
+            if (++groundMissTicks >= 4) {
+                return state.setStatus(MovementStatus.UNREACHABLE);
+            }
+        } else {
+            groundMissTicks = 0;
+        }
+
+        double dirNorm = Math.hypot(xStep, zStep);
+        double ux = xStep / dirNorm;
+        double uz = zStep / dirNorm;
+        double relX = ctx.player().position().x - (src.x + 0.5);
+        double relZ = ctx.player().position().z - (src.z + 0.5);
+        double forwardProj = relX * ux + relZ * uz;
+        double vx = ctx.player().getDeltaMovement().x;
+        double vz = ctx.player().getDeltaMovement().z;
+        double forwardSpeed = vx * ux + vz * uz;
+
+        // Under slewRateAiming, align yaw toward dest before launching off src so we never leap sideways off the pad
+        if (Baritone.settings().slewRateAiming.value && feet.equals(src) && ctx.player().onGround()) {
+            Rotation aimToDest = RotationUtils.calcRotationFromVec3d(
+                    ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations());
+            double yawErr = Math.abs(Rotation.yawDistanceFromOffset(ctx.playerRotations().getYaw(), aimToDest.getYaw()));
+            if (yawErr > 22.0) {
+                state.setTarget(new MovementState.MovementTarget(aimToDest.withPitch(ctx.playerRotations().getPitch()), false));
+                state.setInput(Input.MOVE_FORWARD, false);
+                state.setInput(Input.SPRINT, false);
+                // Prevent sliding off a narrow corner pad while smoothly rotating 90 degrees
+                if (forwardProj > 0.25 || forwardSpeed > 0.08) {
+                    state.setInput(Input.SNEAK, true);
+                }
+                return state;
+            }
+        }
+
+        // Safe runway momentum check: if starting a long/diagonal jump from standstill near front edge of src,
+        // back up briefly once while strictly checking that we do not back off a cliff behind src.
+        if (!runwayBackedUp && feet.equals(src) && ctx.player().onGround() && (euclidDist >= 2.8 || ascend)) {
+            BetterBlockPos behindPos = new BetterBlockPos(src.x - xStep, src.y, src.z - zStep);
+            boolean behindWalkable = MovementHelper.canWalkOn(ctx, behindPos.below())
+                    && MovementHelper.fullyPassable(ctx, behindPos)
+                    && MovementHelper.fullyPassable(ctx, behindPos.above());
+            double targetBackProj = behindWalkable ? -0.35 : -0.22;
+            if (forwardSpeed < 0.14 && forwardProj > targetBackProj && runwayBackupTicks < 8) {
                 runwayBackupTicks++;
                 MovementHelper.moveTowards(ctx, state, dest);
                 state.setInput(Input.MOVE_FORWARD, false);
                 state.setInput(Input.MOVE_BACK, true);
                 state.setInput(Input.SPRINT, false);
+                if (!behindWalkable) {
+                    state.setInput(Input.SNEAK, true);
+                }
                 return state;
             }
-            if (forwardProj <= -0.2 || runwayBackupTicks >= 8 || horizSpeed >= 0.12) {
+            if (forwardProj <= targetBackProj || runwayBackupTicks >= 8 || forwardSpeed >= 0.14) {
                 runwayBackedUp = true;
             }
         }
 
+        // Airborne 1x1 pillar landing control: when jumping onto an isolated block (!pastDestWalkable),
+        // NEVER whip the camera 180 degrees backward on slight overshoot — keep facing along the jump
+        // direction and air-brake cleanly so we land centered on dest instead of flying off its back edge!
+        if (!ctx.player().onGround() && !pastDestWalkable && forwardProj > 0.5) {
+            // Keep camera looking smoothly forward toward dest (or along jump direction once over dest)
+            double aimAhead = Math.max(euclidDist, forwardProj + 2.0);
+            Vec3 forwardPoint = new Vec3(src.x + 0.5 + ux * aimAhead, dest.y + 0.5, src.z + 0.5 + uz * aimAhead);
+            Rotation forwardRot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), forwardPoint, ctx.playerRotations());
+            state.setTarget(new MovementState.MovementTarget(forwardRot.withPitch(ctx.playerRotations().getPitch()), false));
+
+            double vy = ctx.player().getDeltaMovement().y;
+            double heightAbove = Math.max(0.0, ctx.player().position().y - dest.y);
+            double airTicks = Math.max(1.0, (vy + Math.sqrt(Math.max(0.0, vy * vy + 0.16 * heightAbove))) / 0.08);
+            // Predict natural coast distance under 0.91 air drag with zero thrust: v * (1 - 0.91^t) / 0.09
+            double coastFactor = (1.0 - Math.pow(0.91, Math.min(airTicks, 14.0))) / 0.09;
+            double predictedCoastProj = forwardProj + forwardSpeed * coastFactor;
+
+            if (forwardProj >= euclidDist - 0.15 || predictedCoastProj > euclidDist + 0.20) {
+                // Will overshoot the 1x1 pillar -> cut thrust & air-brake cleanly without flipping camera!
+                state.setInput(Input.SPRINT, false);
+                state.setInput(Input.MOVE_FORWARD, false);
+                if (forwardProj >= euclidDist - 0.05 || predictedCoastProj > euclidDist + 0.35) {
+                    state.setInput(Input.MOVE_BACK, true);
+                }
+                if (feet.equals(dest) && heightAbove < 0.45) {
+                    state.setInput(Input.SNEAK, true);
+                }
+                return state;
+            }
+            if (predictedCoastProj > euclidDist - 0.05) {
+                // Already have enough momentum to land squarely on dest -> coast cleanly
+                state.setInput(Input.SPRINT, false);
+                state.setInput(Input.MOVE_FORWARD, false);
+                return state;
+            }
+            // Still need forward thrust to reach dest -> steer smoothly toward dest
+            state.setInput(Input.MOVE_FORWARD, true);
+            return state;
+        }
+
         MovementHelper.moveTowards(ctx, state, dest);
-        if (ctx.playerFeet().equals(dest)) {
-            Block d = BlockStateInterface.getBlock(ctx, dest);
-            if (d == Blocks.VINE || d == Blocks.LADDER) {
-                return state.setStatus(MovementStatus.SUCCESS);
+        // Predictive edge-launch physics: player AABB stays grounded on src until forwardProj ~= 0.80
+        // (0.5 block half + 0.3 player half-width; ~0.68 on diagonals). Never allow a high-speed tick
+        // to step cleanly past 0.80 into mid-air without pressing JUMP on the last grounded tick!
+        boolean isSprintingNow = ctx.player().isSprinting() || sprintingMove;
+        double expectedStep = Math.max(forwardSpeed, isSprintingNow ? 0.28 : 0.21);
+        double predictedNextProj = forwardProj + expectedStep;
+        double cliffLimit = diagonal ? 0.68 : 0.76;
+
+        if (feet.equals(src) && ctx.player().onGround()) {
+            // Short 1-block flat gaps launch cleanly right from src; 2-block flat gaps onto a 1x1 pillar
+            // also launch slightly earlier so we land near the pillar center instead of overshooting;
+            // longer jumps also launch from src whenever the next tick would step past the edge overhang.
+            boolean shortFlatReady = !diagonal && dist == 2 && !ascend && dest.y == src.y && forwardProj >= 0.28;
+            boolean pillarTwoGapReady = !diagonal && dist == 3 && !ascend && dest.y == src.y && !pastDestWalkable && forwardProj >= 0.36;
+            boolean lastGroundedTickOnSrc = forwardProj >= 0.22 && predictedNextProj >= cliffLimit;
+            if (shortFlatReady || pillarTwoGapReady || lastGroundedTickOnSrc) {
+                state.setInput(Input.JUMP, true);
             }
-            if (ctx.player().position().y - ctx.playerFeet().getY() < 0.094) { // lilypads
-                state.setStatus(MovementStatus.SUCCESS);
-            }
-        } else if (!ctx.playerFeet().equals(src)) {
+        } else if (!feet.equals(src)) {
             BetterBlockPos firstStep = new BetterBlockPos(src.x + xStep, src.y, src.z + zStep);
-            boolean pastLaunchEdge = ctx.playerFeet().equals(firstStep)
-                    || (diagonal && (ctx.playerFeet().equals(new BetterBlockPos(src.x + xStep, src.y, src.z))
-                    || ctx.playerFeet().equals(new BetterBlockPos(src.x, src.y, src.z + zStep))))
+            boolean betweenSrcAndDest = forwardProj > 0.35 && forwardProj < euclidDist + 0.5;
+            boolean pastLaunchEdge = feet.equals(firstStep)
+                    || (diagonal && (feet.equals(new BetterBlockPos(src.x + xStep, src.y, src.z))
+                    || feet.equals(new BetterBlockPos(src.x, src.y, src.z + zStep))))
+                    || !ctx.player().onGround()
+                    || betweenSrcAndDest
                     || ctx.player().position().y - src.y > 0.0001;
             if (pastLaunchEdge) {
                 if (!diagonal && dest.y == src.y
@@ -657,20 +783,25 @@ public class MovementParkour extends Movement {
                 ) {
                     state.setInput(Input.CLICK_RIGHT, true);
                 }
-                // prevent jumping too late by checking for ascend
-                if (!diagonal && dist == 3 && !ascend && dest.y == src.y) { // this is a 2 block gap, dest = src + direction * 3
+                // Only delay jump while grounded if we still have another grounded tick left before the cliff edge
+                if (ctx.player().onGround() && !diagonal && !ascend && dest.y <= src.y && predictedNextProj < cliffLimit) {
                     double xDiff = (src.x + 0.5) - ctx.player().position().x;
                     double zDiff = (src.z + 0.5) - ctx.player().position().z;
                     double distFromStart = Math.max(Math.abs(xDiff), Math.abs(zDiff));
-                    if (distFromStart < 0.7) {
+                    double edgeThresh = (dist >= 4) ? 0.64 : (dist == 3 && dest.y == src.y && pastDestWalkable ? 0.62 : 0.0);
+                    if (edgeThresh > 0.0 && distFromStart < edgeThresh) {
                         return state;
                     }
                 }
 
-                state.setInput(Input.JUMP, true);
-            } else if (!diagonal && !ctx.playerFeet().equals(dest.relative(direction, -1))) {
+                // Only press JUMP when launching from takeoff edge / grounded, or climbing up (avoid random air jump spam)
+                if (ctx.player().onGround() || feet.equals(firstStep) || (diagonal && forwardProj < 1.2)) {
+                    state.setInput(Input.JUMP, true);
+                }
+            } else if (!diagonal && ctx.player().onGround() && forwardProj <= 0.0 && !feet.equals(dest.relative(direction, -1))) {
+                // Only walk back onto src if we are actually behind src on solid ground (never reverse mid-air over a gap!)
                 state.setInput(Input.SPRINT, false);
-                if (ctx.playerFeet().equals(src.relative(direction, -1))) {
+                if (feet.equals(src.relative(direction, -1))) {
                     MovementHelper.moveTowards(ctx, state, src);
                 } else {
                     MovementHelper.moveTowards(ctx, state, src.relative(direction, -1));

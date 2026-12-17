@@ -28,8 +28,10 @@ import java.util.*;
 public class SplicedPath extends PathBase {
 
     private final List<BetterBlockPos> path;
+    private final List<BetterBlockPos> unmodifiablePath;
 
     private final List<IMovement> movements;
+    private final List<IMovement> unmodifiableMovements;
 
     private final int numNodes;
 
@@ -37,7 +39,9 @@ public class SplicedPath extends PathBase {
 
     private SplicedPath(List<BetterBlockPos> path, List<IMovement> movements, int numNodesConsidered, Goal goal) {
         this.path = path;
+        this.unmodifiablePath = Collections.unmodifiableList(path);
         this.movements = movements;
+        this.unmodifiableMovements = Collections.unmodifiableList(movements);
         this.numNodes = numNodesConsidered;
         this.goal = goal;
         sanityCheck();
@@ -50,12 +54,12 @@ public class SplicedPath extends PathBase {
 
     @Override
     public List<IMovement> movements() {
-        return Collections.unmodifiableList(movements);
+        return unmodifiableMovements;
     }
 
     @Override
     public List<BetterBlockPos> positions() {
-        return Collections.unmodifiableList(path);
+        return unmodifiablePath;
     }
 
     @Override

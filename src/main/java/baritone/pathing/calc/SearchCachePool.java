@@ -19,6 +19,7 @@ package baritone.pathing.calc;
 
 import baritone.pathing.calc.openset.Primitive4AryHeap;
 import baritone.pathing.movement.CalculationContext;
+import baritone.utils.pathing.MutableMoveResult;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -51,6 +52,7 @@ public final class SearchCachePool {
         public final double[] miningValsFalling = new double[CACHE_SIZE];
         public final Primitive4AryHeap openSet = new Primitive4AryHeap();
         public final IntArrayList inconsList = new IntArrayList(256);
+        public final MutableMoveResult moveResult = new MutableMoveResult();
 
         public SearchBuffers() {
             reset();

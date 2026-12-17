@@ -74,6 +74,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
     private int takeoffAttempts;
     private boolean flatTakeoffFailed;
     private int savedChestplateInvSlot = -1;
+    private int landingSlowdownLogTicks;
     private ElytraBehavior behavior;
     private NetherPathfinderContext npfContext;
     private boolean predictingTerrain;
@@ -108,6 +109,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
         this.takeoffTicks = 0;
         this.takeoffAttempts = 0;
         this.flatTakeoffFailed = false;
+        this.landingSlowdownLogTicks = 0;
         destroyBehaviorAsync();
         if (destroyNpf) {
             this.originalGoal = null;
@@ -291,10 +293,13 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
             return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
         } else if (this.state == State.LANDING) {
             if (ctx.playerMotion().multiply(1, 0, 1).length() > 0.001) {
-                logDirect("Landed, but still moving, waiting for velocity to die down... ");
+                if ((landingSlowdownLogTicks++ % 20) == 0) {
+                    logDirect("Landed, but still moving, waiting for velocity to die down... ");
+                }
                 baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, true);
                 return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
+            landingSlowdownLogTicks = 0;
             baritone.getInputOverrideHandler().clearAllKeys();
             // Restore saved chestplate if elytraAutoEquip swapped it before takeoff
             this.behavior.tryRestoreSavedChestplate();
@@ -383,7 +388,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
             final float aimYaw = dest != null
                     ? RotationUtils.calcRotationFromVec3d(ctx.playerHead(), new Vec3(dest.x + 0.5, dest.y + 0.5, dest.z + 0.5), ctx.playerRotations()).getYaw()
                     : ctx.playerRotations().getYaw();
-            baritone.getLookBehavior().updateTarget(new Rotation(aimYaw, -45.0F), false, true);
+            baritone.getLookBehavior().updateTarget(new Rotation(aimYaw, -45.0F), true, true);
 
             this.takeoffTicks++;
             if (this.takeoffTicks == 1) {
@@ -452,7 +457,7 @@ public class ElytraProcess extends BaritoneProcessHelper implements IBaritonePro
                     return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
                 }
             }
-            return new PathingCommandContext(this.goal, PathingCommandType.SET_GOAL_AND_PAUSE, new WalkOffCalculationContext(baritone));
+            return new PathingCommandContext(this.goal, PathingCommandType.SET_GOAL_AND_PAUSE, () -> new WalkOffCalculationContext(baritone));
         }
 
         // yucky

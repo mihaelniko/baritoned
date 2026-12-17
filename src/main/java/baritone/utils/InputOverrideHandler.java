@@ -25,7 +25,8 @@ import baritone.api.utils.input.Input;
 import baritone.behavior.Behavior;
 import net.minecraft.client.player.KeyboardInput;
 
-import java.util.HashMap;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.Map;
 
 /**
@@ -38,10 +39,15 @@ import java.util.Map;
  */
 public final class InputOverrideHandler extends Behavior implements IInputOverrideHandler {
 
+    private static final Input[] MOVEMENT_INPUTS = {
+            Input.MOVE_FORWARD, Input.MOVE_BACK, Input.MOVE_LEFT, Input.MOVE_RIGHT, Input.SNEAK, Input.JUMP
+    };
+
     /**
      * Maps inputs to whether or not we are forcing their state down.
      */
-    private final Map<Input, Boolean> inputForceStateMap = new HashMap<>();
+    private final Map<Input, Boolean> inputForceStateMap = new EnumMap<>(Input.class);
+    private final EnumSet<Input> touchedSincePreTick = EnumSet.noneOf(Input.class);
 
     private final BlockBreakHelper blockBreakHelper;
     private final BlockPlaceHelper blockPlaceHelper;
@@ -72,6 +78,28 @@ public final class InputOverrideHandler extends Behavior implements IInputOverri
     @Override
     public final void setInputForceState(Input input, boolean forced) {
         this.inputForceStateMap.put(input, forced);
+        if (input != null) {
+            this.touchedSincePreTick.add(input);
+        }
+    }
+
+    /**
+     * Marks the start of a tick's process phase so pause transitions can clear stale movement keys
+     * without wiping clicks or movement overrides just requested by a process in {@code preTick()}.
+     */
+    public final void beginPreTick() {
+        this.touchedSincePreTick.clear();
+    }
+
+    /**
+     * Clears any forced key that was NOT explicitly written during the current tick's {@code preTick()}.
+     */
+    public final void clearUntouchedKeys() {
+        if (this.touchedSincePreTick.isEmpty()) {
+            this.inputForceStateMap.clear();
+            return;
+        }
+        this.inputForceStateMap.keySet().removeIf(k -> !this.touchedSincePreTick.contains(k));
     }
 
     /**
@@ -80,12 +108,31 @@ public final class InputOverrideHandler extends Behavior implements IInputOverri
     @Override
     public final void clearAllKeys() {
         this.inputForceStateMap.clear();
+        this.touchedSincePreTick.clear();
+    }
+
+    /**
+     * Pure rule: while CombatProcess or SafetyRetreatProcess is holding {@code keyUse} (Shield raise /
+     * urgent combat eat), suppress {@code Input.CLICK_LEFT} so a mid-movement {@code Movement.onTick()}
+     * running during {@code !safeToCancel} can NEVER keep {@code isDestroying == true} and block
+     * {@code MultiPlayerGameMode.useItem()} from raising the offhand Shield!
+     */
+    public static boolean shouldSuppressBlockBreakForUrgentUse(
+            boolean combatHoldingUse,
+            boolean safetyRetreatHoldingUse
+    ) {
+        return combatHoldingUse || safetyRetreatHoldingUse;
     }
 
     @Override
     public final void onTick(TickEvent event) {
         if (event.getType() == TickEvent.Type.OUT) {
             return;
+        }
+        boolean combatUse = baritone.getCombatProcess() != null && baritone.getCombatProcess().isHoldingUseInput();
+        boolean retreatUse = baritone.getSafetyRetreatProcess() != null && baritone.getSafetyRetreatProcess().isHoldingUseInput();
+        if (shouldSuppressBlockBreakForUrgentUse(combatUse, retreatUse)) {
+            setInputForceState(Input.CLICK_LEFT, false);
         }
         if (isInputForcedDown(Input.CLICK_LEFT)) {
             setInputForceState(Input.CLICK_RIGHT, false);
@@ -107,7 +154,7 @@ public final class InputOverrideHandler extends Behavior implements IInputOverri
     }
 
     private boolean inControl() {
-        for (Input input : new Input[]{Input.MOVE_FORWARD, Input.MOVE_BACK, Input.MOVE_LEFT, Input.MOVE_RIGHT, Input.SNEAK, Input.JUMP}) {
+        for (Input input : MOVEMENT_INPUTS) {
             if (isInputForcedDown(input)) {
                 return true;
             }

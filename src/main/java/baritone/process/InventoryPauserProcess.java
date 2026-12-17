@@ -35,7 +35,7 @@ public class InventoryPauserProcess extends BaritoneProcessHelper {
 
     @Override
     public boolean isActive() {
-        return ctx.player() != null && ctx.world() != null && pauseRequestedLastTick;
+        return ctx.player() != null && ctx.world() != null && !ctx.player().isFallFlying() && pauseRequestedLastTick;
     }
 
     private double motion() {

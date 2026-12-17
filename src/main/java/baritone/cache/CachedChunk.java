@@ -173,6 +173,10 @@ public final class CachedChunk {
     }
 
     CachedChunk(int x, int z, int minY, int height, byte[][] sections, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp) {
+        this(x, z, minY, height, sections, overview, specialBlockLocations, cacheTimestamp, null);
+    }
+
+    CachedChunk(int x, int z, int minY, int height, byte[][] sections, BlockState[] overview, Map<String, List<BlockPos>> specialBlockLocations, long cacheTimestamp, int[] precomputedHeightMap) {
         int expectedSections = (height + 15) >>> 4;
         if (sections.length != expectedSections) {
             throw new IllegalArgumentException("Expected " + expectedSections + " sections for height " + height + ", got " + sections.length);
@@ -185,7 +189,6 @@ public final class CachedChunk {
         this.height = height;
         this.sections = sections;
         this.overview = overview;
-        this.heightMap = new int[256];
         this.specialBlockLocations = specialBlockLocations;
         this.cacheTimestamp = cacheTimestamp;
         if (specialBlockLocations.isEmpty()) {
@@ -194,7 +197,12 @@ public final class CachedChunk {
             this.special = new Int2ObjectOpenHashMap<>();
             setSpecial(minY);
         }
-        calculateHeightMapFromSections(this.sections, this.height, this.heightMap);
+        if (precomputedHeightMap != null && precomputedHeightMap.length == 256) {
+            this.heightMap = precomputedHeightMap;
+        } else {
+            this.heightMap = new int[256];
+            calculateHeightMapFromSections(this.sections, this.height, this.heightMap);
+        }
     }
 
     public static int size(int dimension_height) {

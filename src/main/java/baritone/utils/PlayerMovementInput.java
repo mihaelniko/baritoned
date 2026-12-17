@@ -58,7 +58,7 @@ public class PlayerMovementInput extends ClientInput {
         boolean sneaking = handler.isInputForcedDown(Input.SNEAK);
         boolean sprinting = handler.isInputForcedDown(Input.SPRINT);
 
-        this.moveVector = new Vec2(leftImpulse, forwardImpulse);
+        this.moveVector = new Vec2(leftImpulse, forwardImpulse).normalized();
 
         this.keyPresses = new net.minecraft.world.entity.player.Input(up, down, left, right, jumping, sneaking, sprinting);
     }

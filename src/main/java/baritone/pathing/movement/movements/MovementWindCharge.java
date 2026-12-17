@@ -59,6 +59,7 @@ import static baritone.pathing.precompute.PrecomputedData.*;
 public class MovementWindCharge extends Movement {
 
     private static final BetterBlockPos[] EMPTY_BREAKS = new BetterBlockPos[0];
+    private static final int[] PARKOUR_DY_CANDIDATES = {0, 1, -1};
 
     private final boolean isVerticalClimb;
     private boolean launched;
@@ -274,8 +275,7 @@ public class MovementWindCharge extends Movement {
             }
 
             // Try landing levels dy = 0, +1, -1 at this gap distance
-            int[] dyCandidates = {0, 1, -1};
-            for (int dy : dyCandidates) {
+            for (int dy : PARKOUR_DY_CANDIDATES) {
                 int destY = y + dy;
                 if (destY < context.minY + 1 || destY + 1 > context.maxY) {
                     continue;

@@ -18,6 +18,8 @@
 package baritone.utils;
 
 import baritone.Baritone;
+import baritone.api.BaritoneAPI;
+import baritone.api.IBaritone;
 import baritone.api.utils.IPlayerContext;
 import baritone.cache.CachedRegion;
 import baritone.cache.CachedWorld;
@@ -164,9 +166,13 @@ public class BlockStateInterface {
     }
 
     public static BlockState get(IPlayerContext ctx, BlockPos pos) {
-        return new BlockStateInterface(ctx).get0(pos.getX(), pos.getY(), pos.getZ()); // immense iq
-        // can't just do world().get because that doesn't work for out of bounds
-        // and toBreak and stuff fails when the movement is instantiated out of load range but it's not able to BlockStateInterface.get what it's going to walk on
+        if (ctx != null && ctx.player() != null && ctx.minecraft() != null && ctx.minecraft().isSameThread()) {
+            IBaritone b = BaritoneAPI.getProvider().getBaritoneForPlayer(ctx.player());
+            if (b instanceof Baritone bar && bar.bsi != null && bar.bsi.world == ctx.world()) {
+                return bar.bsi.get0(pos.getX(), pos.getY(), pos.getZ());
+            }
+        }
+        return new BlockStateInterface(ctx).get0(pos.getX(), pos.getY(), pos.getZ());
     }
 
     public BlockState get0(BlockPos pos) {

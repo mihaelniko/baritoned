@@ -106,11 +106,13 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
     private WorkstationKind requiredWorkstationKind;
     private BlockPos activeWorkstationPos;
     private int stepRetries;
+    private boolean triedPortablePlacementThisStep;
     private boolean replannedWithoutStorage;
 
     private boolean needsSegmentCleanup;
     private boolean lastWasTemporary;
     private boolean wasInControl;
+    private boolean deferWorkstationReclaim;
     private String lastFailureMessage;
 
     public CraftProcess(Baritone baritone) {
@@ -232,6 +234,10 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
 
     @Override
     public boolean requestAutonomousCraft(Item item, int count, boolean allowGather) {
+        return requestAutonomousCraft(item, count, allowGather, false);
+    }
+
+    public boolean requestAutonomousCraft(Item item, int count, boolean allowGather, boolean deferReclaim) {
         if (item == null || item == Items.AIR || count <= 0 || isCrafting()) {
             return false;
         }
@@ -254,11 +260,16 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         pendingTargets.clear();
         TargetRequest req = new TargetRequest(item, count, false, allowGather);
         beginPlanExecution(Mode.AUTONOMOUS_MISSING, req, res.plan());
+        this.deferWorkstationReclaim = deferReclaim;
         return true;
     }
 
     @Override
     public boolean requestAutonomousSmelt(Item itemOrInput, int count, boolean allowGather) {
+        return requestAutonomousSmelt(itemOrInput, count, allowGather, false);
+    }
+
+    public boolean requestAutonomousSmelt(Item itemOrInput, int count, boolean allowGather, boolean deferReclaim) {
         if (itemOrInput == null || itemOrInput == Items.AIR || count <= 0 || isCrafting()) {
             return false;
         }
@@ -281,6 +292,29 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         pendingTargets.clear();
         TargetRequest req = new TargetRequest(itemOrInput, count, true, allowGather);
         beginPlanExecution(Mode.AUTONOMOUS_MISSING, req, res.plan());
+        this.deferWorkstationReclaim = deferReclaim;
+        return true;
+    }
+
+    /**
+     * Triggers autonomous reclamation of any previously placed portable workstations (e.g. after a
+     * batched sequence of crafts/smelts completes).
+     */
+    public boolean requestReclaimPlacedWorkstations() {
+        if (isCrafting() || !workstationSession.hasPlacedWorkstations()
+                || ctx == null || ctx.player() == null || ctx.world() == null) {
+            return false;
+        }
+        WorkstationSession.safeCloseMenu(ctx, ctx.playerController());
+        this.mode = Mode.AUTONOMOUS_MISSING;
+        this.currentRequest = null;
+        this.activePlan = null;
+        this.currentStepIndex = 0;
+        this.needsSegmentCleanup = false;
+        this.lastWasTemporary = true;
+        this.deferWorkstationReclaim = false;
+        this.lastFailureMessage = null;
+        this.state = State.RECLAIMING_WORKSTATIONS;
         return true;
     }
 
@@ -483,6 +517,9 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
     @Override
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         if (needsSegmentCleanup) {
+            if (!isSafeToCancel) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
             needsSegmentCleanup = false;
             // Preserve lastWasTemporary so PathingControlManager.executeProcesses() (checked AFTER onTick)
             // and next tick's preTick() still see isTemporary() == true and NEVER cancel the resumed worker!
@@ -530,6 +567,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
 
         CraftStep step = activePlan.steps().get(currentStepIndex);
         stepRetries = 0;
+        triedPortablePlacementThisStep = false;
 
         switch (step.type()) {
             case RESTOCK:
@@ -623,13 +661,24 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
     private PathingCommand beginWorkstationAcquisition(WorkstationKind kind) {
         List<BlockPos> nearby = workstationSession.findNearbyWorkstations(
                 ctx, kind, Baritone.settings().craftWorkstationSearchRadius.value);
-        if (!nearby.isEmpty()) {
-            activeWorkstationPos = nearby.get(0);
+        BlockPos nearest = nearby.isEmpty() ? null : nearby.get(0);
+        boolean allowPlace = Baritone.settings().craftAllowPlaceWorkstations.value;
+        boolean hasPortable = GatherPhase.countInventoryItem(ctx, kind.item()) > 0;
+        if (!triedPortablePlacementThisStep
+                && WorkstationSession.shouldPreferPlacingPortableWorkstation(
+                        allowPlace, hasPortable, ctx.playerFeet(), nearest)) {
+            triedPortablePlacementThisStep = true;
+            activeWorkstationPos = null;
+            state = State.PLACING_WORKSTATION;
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+        }
+        if (nearest != null) {
+            activeWorkstationPos = nearest;
             state = State.OPENING_WORKSTATION;
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
-        if (Baritone.settings().craftAllowPlaceWorkstations.value
-                && GatherPhase.countInventoryItem(ctx, kind.item()) > 0) {
+        if (allowPlace && hasPortable && !triedPortablePlacementThisStep) {
+            triedPortablePlacementThisStep = true;
             activeWorkstationPos = null;
             state = State.PLACING_WORKSTATION;
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
@@ -646,6 +695,13 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
         if (res.status() == WorkstationSession.Status.FAILED) {
+            List<BlockPos> nearby = workstationSession.findNearbyWorkstations(
+                    ctx, requiredWorkstationKind, Baritone.settings().craftWorkstationSearchRadius.value);
+            if (!nearby.isEmpty()) {
+                activeWorkstationPos = nearby.get(0);
+                state = State.OPENING_WORKSTATION;
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
             return abortPlan("Could not place " + itemPath(requiredWorkstationKind.item()));
         }
         return res.command();
@@ -724,9 +780,11 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
         if (status == CraftingDriver.Status.FAILED) {
+            String reason = craftingDriver.lastFailureReason();
             WorkstationSession.safeCloseMenu(ctx, ctx.playerController());
             craftingDriver.reset();
-            return abortPlan("Crafting failed for " + itemPath(step.recipe().output()));
+            String suffix = (reason != null && !reason.isEmpty()) ? (" (" + reason + ")") : "";
+            return abortPlan("Crafting failed for " + itemPath(step.recipe().output()) + suffix);
         }
         return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
     }
@@ -797,6 +855,9 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
             boolean wasAuto = isAutonomousMode();
             finishAndCleanup(wasAuto);
             if (needsSegmentCleanup) {
+                if (!isSafeToCancel) {
+                    return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+                }
                 needsSegmentCleanup = false;
                 return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
             }
@@ -850,9 +911,11 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         this.requiredWorkstationKind = null;
         this.activeWorkstationPos = null;
         this.stepRetries = 0;
+        this.triedPortablePlacementThisStep = false;
         this.replannedWithoutStorage = false;
         this.needsSegmentCleanup = false;
         this.lastWasTemporary = isAutonomousMode();
+        this.deferWorkstationReclaim = false;
         this.lastFailureMessage = null;
         this.state = State.ADVANCING_STEP;
     }
@@ -887,7 +950,9 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
             logDirect("Finished " + finished.targetCount() + "x " + itemPath(finished.targetItem()));
         }
 
-        if (Baritone.settings().craftPickupPlacedWorkstations.value && workstationSession.hasPlacedWorkstations()) {
+        if (!deferWorkstationReclaim
+                && Baritone.settings().craftPickupPlacedWorkstations.value
+                && workstationSession.hasPlacedWorkstations()) {
             state = State.RECLAIMING_WORKSTATIONS;
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
@@ -895,8 +960,8 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         boolean wasAuto = isAutonomousMode();
         finishAndCleanup(wasAuto);
         if (needsSegmentCleanup) {
-            needsSegmentCleanup = false;
-            return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+            // Defer segment cancellation to next onTick where isSafeToCancel is checked
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
         return new PathingCommand(null, PathingCommandType.DEFER);
     }
@@ -934,7 +999,11 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         }
         lastFailureMessage = message;
         if (isAutonomousMode() && currentRequest != null && ctx != null && ctx.world() != null) {
-            itemFailureCooldownUntil.put(currentRequest.item(), ctx.world().getGameTime() + ITEM_FAILURE_COOLDOWN_TICKS);
+            long now = ctx.world().getGameTime();
+            itemFailureCooldownUntil.put(currentRequest.item(), now + ITEM_FAILURE_COOLDOWN_TICKS);
+            if (mode == Mode.AUTONOMOUS_TOOL) {
+                toolMonitor.recordFailure(ToolReplacementMonitor.toolKindOf(currentRequest.item()), now);
+            }
         }
         if (!isAutonomousMode() && message != null && !message.isEmpty()) {
             logDirect(message);
@@ -956,8 +1025,8 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         boolean wasAuto = isAutonomousMode();
         finishAndCleanup(wasAuto);
         if (needsSegmentCleanup) {
-            needsSegmentCleanup = false;
-            return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+            // Defer segment cancellation to next onTick where isSafeToCancel is checked
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
         return new PathingCommand(null, PathingCommandType.DEFER);
     }
@@ -978,6 +1047,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         this.requiredWorkstationKind = null;
         this.activeWorkstationPos = null;
         this.stepRetries = 0;
+        this.triedPortablePlacementThisStep = false;
         this.replannedWithoutStorage = false;
         this.pendingTargets.clear();
         this.craftingDriver.reset();
@@ -987,6 +1057,7 @@ public final class CraftProcess extends BaritoneProcessHelper implements ICraftP
         this.supplyHandoff.reset();
         this.workstationSession.resetTransientState();
         this.wasInControl = false;
+        this.deferWorkstationReclaim = false;
         this.lastWasTemporary = wasAuto && cancelTempSegment;
         this.needsSegmentCleanup = wasAuto && cancelTempSegment;
     }

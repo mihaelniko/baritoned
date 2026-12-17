@@ -71,6 +71,10 @@ public final class CaveFrontierTracker {
         return visitedCells.contains(cellKey(x, y, z));
     }
 
+    public boolean isBlacklisted(int x, int y, int z) {
+        return blacklistedCells.contains(cellKey(x, y, z));
+    }
+
     public int visitedCellCount() {
         return visitedCells.size();
     }

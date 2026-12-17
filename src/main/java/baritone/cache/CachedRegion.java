@@ -183,6 +183,7 @@ public final class CachedRegion implements ICachedRegion {
                 Object2IntOpenHashMap<String> stringToId = new Object2IntOpenHashMap<>();
                 stringToId.defaultReturnValue(-1);
                 List<String> stringTable = new ArrayList<>(64);
+                java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Short> blockToTableId = new java.util.IdentityHashMap<>(64);
                 short[][] overviewIds = new short[1024][];
                 for (int i = 0; i < 1024; i++) {
                     CachedChunk c = snapshot[i];
@@ -193,8 +194,13 @@ public final class CachedRegion implements ICachedRegion {
                     short[] ids = new short[256];
                     for (int col = 0; col < 256; col++) {
                         BlockState st = ov[col];
-                        String name = BlockUtils.blockToString(st == null ? Blocks.AIR : st.getBlock());
-                        ids[col] = (short) internString(name, stringToId, stringTable);
+                        net.minecraft.world.level.block.Block b = st == null ? Blocks.AIR : st.getBlock();
+                        Short cachedId = blockToTableId.get(b);
+                        if (cachedId == null) {
+                            cachedId = (short) internString(BlockUtils.blockToString(b), stringToId, stringTable);
+                            blockToTableId.put(b, cachedId);
+                        }
+                        ids[col] = cachedId;
                     }
                     overviewIds[i] = ids;
                     for (String specialKey : c.getRelativeBlocks().keySet()) {
@@ -501,18 +507,23 @@ public final class CachedRegion implements ICachedRegion {
             }
 
             // Publish atomically only after full stream succeeded
+            boolean preservedExisting = false;
             for (int i = 0; i < 1024; i++) {
                 if (loaded[i] != null) {
                     if (overwriteExisting) {
                         this.chunks.set(i, loaded[i]);
-                    } else {
-                        this.chunks.compareAndSet(i, null, loaded[i]);
+                    } else if (!this.chunks.compareAndSet(i, null, loaded[i])) {
+                        preservedExisting = true;
                     }
                 }
             }
         }
         removeExpired();
-        hasUnsavedChanges.set(false);
+        if (overwriteExisting) {
+            hasUnsavedChanges.set(false);
+        } else if (!hasUnsavedChanges.get()) {
+            hasUnsavedChanges.set(false);
+        }
         long end = System.nanoTime() / 1000000L;
         System.out.println("Loaded region (.bcr2) successfully in " + (end - start) + "ms");
     }
@@ -612,7 +623,9 @@ public final class CachedRegion implements ICachedRegion {
             }
         }
         removeExpired();
-        hasUnsavedChanges.set(false);
+        if (overwriteExisting) {
+            hasUnsavedChanges.set(false);
+        }
         long end = System.nanoTime() / 1000000L;
         System.out.println("Loaded region successfully in " + (end - start) + "ms");
     }

@@ -72,6 +72,7 @@ public final class CraftingDriver {
     private int outputCountBeforeExtract;
     private int manualPlacementRetries;
     private Map<Integer, IngredientSpec> activeGridMap = Collections.emptyMap();
+    private String lastFailureReason = "";
 
     public void start(RecipeEntry recipe, int batches) {
         this.activeRecipe = Objects.requireNonNull(recipe, "recipe");
@@ -84,6 +85,16 @@ public final class CraftingDriver {
         this.outputCountBeforeExtract = 0;
         this.manualPlacementRetries = 0;
         this.activeGridMap = Collections.emptyMap();
+        this.lastFailureReason = "";
+    }
+
+    public String lastFailureReason() {
+        return lastFailureReason;
+    }
+
+    private Status fail(String reason) {
+        this.lastFailureReason = reason == null ? "" : reason;
+        return Status.FAILED;
     }
 
     public void reset() {
@@ -214,8 +225,23 @@ public final class CraftingDriver {
             if (totalMatching < cells) {
                 return 0;
             }
-            batchCap = Math.min(batchCap, maxSingleItemStack);
-            batchCap = Math.min(batchCap, totalMatching / cells);
+            int specCap = Math.min(batchCap, Math.min(maxSingleItemStack, totalMatching / cells));
+            // Each crafting grid cell can hold only ONE concrete Item type (e.g. birch_planks cannot stack on oak_planks).
+            // Ensure concrete stacks actually support filling all `cells` slots to `specCap` items each!
+            while (specCap > 1) {
+                int fillableCells = 0;
+                for (Item accepted : spec.acceptedItems()) {
+                    int have = invCounts.getOrDefault(accepted, 0);
+                    if (have >= specCap) {
+                        fillableCells += have / specCap;
+                    }
+                }
+                if (fillableCells >= cells) {
+                    break;
+                }
+                specCap--;
+            }
+            batchCap = Math.min(batchCap, specCap);
         }
 
         return Math.max(0, batchCap);
@@ -309,10 +335,13 @@ public final class CraftingDriver {
             int delay,
             boolean useRecipeBookFastPath
     ) {
+        if (phaseTicks > 40) {
+            return fail("clear_grid timeout");
+        }
         if (!menu.getCarried().isEmpty()) {
             int empty = WorkstationSession.findEmptyPlayerSlotInMenu(menu);
             if (empty < 0) {
-                return Status.FAILED;
+                return fail("no empty slot for carried item during clear_grid");
             }
             controller.windowClick(menu.containerId, empty, 0, ContainerInput.PICKUP, ctx.player());
             clickCooldown = delay;
@@ -331,10 +360,12 @@ public final class CraftingDriver {
         List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
         currentBatchSize = computeSafeBatchSize(activeRecipe, remainingBatches, inv);
         if (currentBatchSize <= 0) {
-            return Status.FAILED;
+            return fail("computeSafeBatchSize=0");
         }
 
-        if (useRecipeBookFastPath && !fastPathTriedForRecipe && activeRecipe.liveDisplayId() != null) {
+        // Only use recipe-book fast placement for single-batch crafts; useMaxItems=true would dump
+        // entire ingredient stacks into the grid and over-craft beyond the requested batch count.
+        if (useRecipeBookFastPath && currentBatchSize == 1 && !fastPathTriedForRecipe && activeRecipe.liveDisplayId() != null) {
             phase = Phase.TRY_FAST_PATH;
             phaseTicks = 0;
         } else {
@@ -346,7 +377,7 @@ public final class CraftingDriver {
 
     private Status tickTryFastPath(IPlayerController controller, AbstractContainerMenu menu, int delay) {
         fastPathTriedForRecipe = true;
-        controller.placeRecipe(menu.containerId, activeRecipe.liveDisplayId(), currentBatchSize > 1);
+        controller.placeRecipe(menu.containerId, activeRecipe.liveDisplayId(), false);
         clickCooldown = delay;
         phase = Phase.WAIT_FAST_PATH;
         phaseTicks = 0;
@@ -396,7 +427,7 @@ public final class CraftingDriver {
             // No more pending cells need the carried item -> return remainder to player inventory
             int returnSlot = findReturnSlotForStack(menu, carried);
             if (returnSlot < 0) {
-                return Status.FAILED;
+                return fail("no return slot for remainder");
             }
             controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
             clickCooldown = delay;
@@ -424,10 +455,16 @@ public final class CraftingDriver {
             return Status.IN_PROGRESS;
         }
 
-        // Find matching stack in player inventory (pulling from partial stacks if needed)
-        int invSlot = findMatchingPlayerSlot(menu, nextSpec, requiredSameItem);
+        // Find matching stack in player inventory (preferring concrete items that can cover currentBatchSize!)
+        int invSlot = findMatchingPlayerSlot(menu, nextSpec, requiredSameItem, currentBatchSize);
         if (invSlot < 0) {
-            // If cell had partial count of one wood type and no more of that type remain, clamp batch size
+            // If cell had partial count of one variant (e.g. 1 birch plank) and no more of that variant remain,
+            // clamp currentBatchSize to this cell's count and continue filling any remaining empty cells!
+            int cellCount = menu.getSlot(nextCell).getItem().getCount();
+            if (requiredSameItem != null && cellCount > 0 && cellCount < currentBatchSize) {
+                currentBatchSize = cellCount;
+                return Status.IN_PROGRESS;
+            }
             int minFilled = minFilledGridCount(menu);
             if (minFilled > 0) {
                 currentBatchSize = minFilled;
@@ -435,7 +472,7 @@ public final class CraftingDriver {
                 phaseTicks = 0;
                 return Status.IN_PROGRESS;
             }
-            return Status.FAILED;
+            return fail("missing ingredient for cell " + nextCell + " req=" + requiredSameItem + " batch=" + currentBatchSize);
         }
         controller.windowClick(menu.containerId, invSlot, 0, ContainerInput.PICKUP, ctx.player());
         clickCooldown = delay;
@@ -453,7 +490,7 @@ public final class CraftingDriver {
         if (phaseTicks >= RESULT_WAIT_TICKS) {
             manualPlacementRetries++;
             if (manualPlacementRetries > 2) {
-                return Status.FAILED;
+                return fail("result slot empty after manual placement");
             }
             phase = Phase.CLEAR_GRID;
             phaseTicks = 0;
@@ -518,7 +555,7 @@ public final class CraftingDriver {
             // Wait up to 3 ticks for server inventory sync; if still no gain, clear & retry once
             manualPlacementRetries++;
             if (manualPlacementRetries > 2) {
-                return Status.FAILED;
+                return fail("output count did not increase after extract");
             }
             phase = Phase.CLEAR_GRID;
             phaseTicks = 0;
@@ -533,13 +570,17 @@ public final class CraftingDriver {
             int gridEnd,
             int delay
     ) {
+        if (phaseTicks > 40) {
+            return Status.FAILED;
+        }
         if (!menu.getCarried().isEmpty()) {
-            int empty = WorkstationSession.findEmptyPlayerSlotInMenu(menu);
-            if (empty >= 0) {
-                controller.windowClick(menu.containerId, empty, 0, ContainerInput.PICKUP, ctx.player());
-                clickCooldown = delay;
-                return Status.IN_PROGRESS;
+            int returnSlot = findReturnSlotForStack(menu, menu.getCarried());
+            if (returnSlot < 0) {
+                return Status.FAILED;
             }
+            controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
+            clickCooldown = delay;
+            return Status.IN_PROGRESS;
         }
         // Clear container leftovers (e.g. empty buckets after crafting cake) or unused inputs
         for (int slot = GRID_SLOT_START; slot <= gridEnd; slot++) {
@@ -570,23 +611,50 @@ public final class CraftingDriver {
         return -1;
     }
 
-    private int findMatchingPlayerSlot(AbstractContainerMenu menu, IngredientSpec spec, Item requiredSameItem) {
+    private int findMatchingPlayerSlot(AbstractContainerMenu menu, IngredientSpec spec, Item requiredSameItem, int desiredCount) {
         int start = playerInvSlotStart(menu);
         int end = playerInvSlotEndExclusive(menu);
-        for (int i = start; i < end; i++) {
-            ItemStack stack = menu.getSlot(i).getItem();
-            if (stack.isEmpty()) {
-                continue;
-            }
-            if (requiredSameItem != null) {
-                if (stack.is(requiredSameItem)) {
+        if (requiredSameItem != null) {
+            for (int i = start; i < end; i++) {
+                ItemStack stack = menu.getSlot(i).getItem();
+                if (!stack.isEmpty() && stack.is(requiredSameItem)) {
                     return i;
                 }
-            } else if (spec.accepts(stack.getItem())) {
-                return i;
+            }
+            return -1;
+        }
+        // When starting an empty grid cell for a tag-based ingredient (e.g. #minecraft:planks),
+        // aggregate counts per concrete Item so we pick a wood type with >= desiredCount available
+        // (e.g. 5x oak_planks instead of a lone 1x birch_planks in an earlier slot!).
+        Map<Item, Integer> totalByItem = new HashMap<>();
+        for (int i = start; i < end; i++) {
+            ItemStack stack = menu.getSlot(i).getItem();
+            if (!stack.isEmpty() && spec.accepts(stack.getItem())) {
+                totalByItem.merge(stack.getItem(), stack.getCount(), Integer::sum);
             }
         }
-        return -1;
+        int bestSlot = -1;
+        int bestItemTotal = -1;
+        int bestStackCount = -1;
+        for (int i = start; i < end; i++) {
+            ItemStack stack = menu.getSlot(i).getItem();
+            if (stack.isEmpty() || !spec.accepts(stack.getItem())) {
+                continue;
+            }
+            int itemTotal = totalByItem.getOrDefault(stack.getItem(), 0);
+            boolean meetsDesired = itemTotal >= desiredCount;
+            boolean bestMeetsDesired = bestItemTotal >= desiredCount;
+            if (bestSlot < 0
+                    || (meetsDesired && !bestMeetsDesired)
+                    || (meetsDesired == bestMeetsDesired
+                    && (itemTotal > bestItemTotal
+                    || (itemTotal == bestItemTotal && stack.getCount() > bestStackCount)))) {
+                bestSlot = i;
+                bestItemTotal = itemTotal;
+                bestStackCount = stack.getCount();
+            }
+        }
+        return bestSlot;
     }
 
     private int findReturnSlotForStack(AbstractContainerMenu menu, ItemStack stack) {

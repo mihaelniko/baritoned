@@ -98,14 +98,10 @@ public abstract class MixinLivingEntity extends Entity {
     }
 
     @Inject(
-            method = "travelFallFlying",
-            at = @At(
-                    value = "INVOKE",
-                    target = "Lnet/minecraft/world/entity/LivingEntity;move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
-                    shift = At.Shift.AFTER
-            )
+            method = "updateFallFlyingMovement",
+            at = @At("RETURN")
     )
-    private void onPostElytraMove(final CallbackInfo ci) {
+    private void onPostElytraMove(Vec3 direction, final CallbackInfoReturnable<Vec3> cir) {
         if (this.elytraRotationEvent != null) {
             this.setYRot(this.elytraRotationEvent.getOriginal().getYaw());
             this.setXRot(this.elytraRotationEvent.getOriginal().getPitch());

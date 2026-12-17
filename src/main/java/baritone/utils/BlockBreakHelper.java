@@ -55,10 +55,14 @@ public final class BlockBreakHelper {
             breakDelayTimer--;
             return;
         }
+        if (!isLeftClick) {
+            wasHitting = false;
+            return;
+        }
         HitResult trace = ctx.objectMouseOver();
         boolean isBlockTrace = trace != null && trace.getType() == HitResult.Type.BLOCK;
 
-        if (isLeftClick && isBlockTrace) {
+        if (isBlockTrace) {
             ctx.playerController().setHittingBlock(wasHitting);
             if (ctx.playerController().hasBrokenBlock()) {
                 ctx.playerController().syncHeldItem();

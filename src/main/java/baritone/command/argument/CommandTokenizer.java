@@ -314,7 +314,7 @@ public final class CommandTokenizer {
         boolean needsQuotes = false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (Character.isWhitespace(c) || c == '"' || c == '\'' || c == ';') {
+            if (Character.isWhitespace(c) || c == '"' || c == '\'' || c == ';' || c == '&' || c == '\\') {
                 needsQuotes = true;
                 break;
             }

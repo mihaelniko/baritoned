@@ -113,6 +113,7 @@ public final class CachedWorld implements ICachedWorld, Helper {
      * Dirty section bitmasks per pending chunk ({@code -1L} requests a full chunk pack).
      */
     private final ConcurrentHashMap<ChunkPos, Long> dirtySectionMasks = new ConcurrentHashMap<>();
+    private final Object packQueueLock = new Object();
 
     private final DimensionType dimension;
     private final ResourceKey<Level> dimensionId;
@@ -189,8 +190,12 @@ public final class CachedWorld implements ICachedWorld, Helper {
             return;
         }
         ChunkPos pos = chunk.getPos();
-        dirtySectionMasks.merge(pos, sectionMask, (oldMask, newMask) -> (oldMask == -1L || newMask == -1L) ? -1L : (oldMask | newMask));
-        if (toPackMap.put(pos, chunk) == null) {
+        boolean enqueue;
+        synchronized (packQueueLock) {
+            dirtySectionMasks.merge(pos, sectionMask, (oldMask, newMask) -> (oldMask == -1L || newMask == -1L) ? -1L : (oldMask | newMask));
+            enqueue = (toPackMap.put(pos, chunk) == null);
+        }
+        if (enqueue) {
             toPackQueue.add(pos);
         }
     }
@@ -433,8 +438,12 @@ public final class CachedWorld implements ICachedWorld, Helper {
                     if (closed) {
                         break;
                     }
-                    LevelChunk chunk = toPackMap.remove(pos);
-                    Long maskObj = dirtySectionMasks.remove(pos);
+                    LevelChunk chunk;
+                    Long maskObj;
+                    synchronized (packQueueLock) {
+                        chunk = toPackMap.remove(pos);
+                        maskObj = dirtySectionMasks.remove(pos);
+                    }
                     if (chunk == null) {
                         continue;
                     }

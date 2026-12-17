@@ -57,6 +57,7 @@ public final class ProjectileThreat {
         public final boolean deflectable;
         public final boolean blockableByShield;
         public final boolean ownedByPlayer;
+        public final boolean affectedByGravity;
 
         public ProjectileSnapshot(
                 int entityId,
@@ -66,12 +67,25 @@ public final class ProjectileThreat {
                 boolean blockableByShield,
                 boolean ownedByPlayer
         ) {
+            this(entityId, position, velocity, deflectable, blockableByShield, ownedByPlayer, false);
+        }
+
+        public ProjectileSnapshot(
+                int entityId,
+                Vec3 position,
+                Vec3 velocity,
+                boolean deflectable,
+                boolean blockableByShield,
+                boolean ownedByPlayer,
+                boolean affectedByGravity
+        ) {
             this.entityId = entityId;
             this.position = position;
             this.velocity = velocity;
             this.deflectable = deflectable;
             this.blockableByShield = blockableByShield;
             this.ownedByPlayer = ownedByPlayer;
+            this.affectedByGravity = affectedByGravity;
         }
     }
 
@@ -151,13 +165,15 @@ public final class ProjectileThreat {
         if (vel.lengthSqr() < minSq) {
             return Optional.empty();
         }
+        boolean hasGravity = (entity instanceof AbstractArrow || entity instanceof AbstractThrownPotion);
         return Optional.of(new ProjectileSnapshot(
                 entity.getId(),
                 entity.position(),
                 vel,
                 deflectable,
                 blockable,
-                false
+                false,
+                hasGravity
         ));
     }
 
@@ -182,21 +198,78 @@ public final class ProjectileThreat {
         Vec3 toPlayer = playerTorsoCenter.subtract(proj.position);
         double dist = toPlayer.length();
         double dot = toPlayer.dot(proj.velocity);
-        if (dot <= 0.0 && dist > 2.2) {
-            // Projectile is moving away from the player
-            return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, Double.POSITIVE_INFINITY, dist);
-        }
-
-        double tClosest = Math.max(0.0, dot / speedSq);
-        if (tClosest > MAX_IMPACT_HORIZON_TICKS) {
-            return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, tClosest, dist);
-        }
-
-        Vec3 closestPoint = proj.position.add(proj.velocity.scale(tClosest));
-        double missDistSq = closestPoint.distanceToSqr(playerTorsoCenter);
         double corridorRadius = proj.deflectable ? HIT_CORRIDOR_RADIUS + 0.85 : HIT_CORRIDOR_RADIUS;
-        if (missDistSq > corridorRadius * corridorRadius) {
-            return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, tClosest, dist);
+        double corridorSq = corridorRadius * corridorRadius;
+
+        double tClosest;
+        double missDistSq;
+        if (proj.affectedByGravity) {
+            // Exact MC 26.3 parabolic tick kinematics (gravity=0.05 b/t^2, drag=0.99/t) so lobbed
+            // Tridents and mid/long-range Skeleton arrows (whose gravity drop is 2.5-5.0 blocks over
+            // 10-14 ticks!) are caught immediately on launch instead of slipping past a straight ray!
+            double px = proj.position.x;
+            double py = proj.position.y;
+            double pz = proj.position.z;
+            double vx = proj.velocity.x;
+            double vy = proj.velocity.y;
+            double vz = proj.velocity.z;
+            double tx = playerTorsoCenter.x;
+            double ty = playerTorsoCenter.y;
+            double tz = playerTorsoCenter.z;
+            double bestSq = Double.POSITIVE_INFINITY;
+            double bestT = Double.POSITIVE_INFINITY;
+            int maxSteps = (int) Math.ceil(MAX_IMPACT_HORIZON_TICKS);
+            for (int step = 0; step < maxSteps; step++) {
+                double segLenSq = vx * vx + vy * vy + vz * vz;
+                double frac = 0.0;
+                if (segLenSq > 1e-8) {
+                    frac = ((tx - px) * vx + (ty - py) * vy + (tz - pz) * vz) / segLenSq;
+                    if (frac < 0.0) {
+                        frac = 0.0;
+                    } else if (frac > 1.0) {
+                        frac = 1.0;
+                    }
+                }
+                double cx = px + vx * frac;
+                double cy = py + vy * frac;
+                double cz = pz + vz * frac;
+                double dx = cx - tx;
+                double dy = cy - ty;
+                double dz = cz - tz;
+                double dSq = dx * dx + dy * dy + dz * dz;
+                if (dSq < bestSq) {
+                    bestSq = dSq;
+                    bestT = step + frac;
+                }
+                px += vx;
+                py += vy;
+                pz += vz;
+                vx *= 0.99;
+                vy = vy * 0.99 - 0.05;
+                vz *= 0.99;
+            }
+            if (bestT <= 1e-4 && dot <= 0.0 && dist > 2.2) {
+                return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, Double.POSITIVE_INFINITY, dist);
+            }
+            tClosest = bestT;
+            missDistSq = bestSq;
+            if (tClosest > MAX_IMPACT_HORIZON_TICKS || missDistSq > corridorSq) {
+                return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, tClosest, dist);
+            }
+        } else {
+            if (dot <= 0.0 && dist > 2.2) {
+                // Projectile is moving away from the player
+                return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, Double.POSITIVE_INFINITY, dist);
+            }
+            tClosest = Math.max(0.0, dot / speedSq);
+            if (tClosest > MAX_IMPACT_HORIZON_TICKS) {
+                return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, tClosest, dist);
+            }
+            Vec3 closestPoint = proj.position.add(proj.velocity.scale(tClosest));
+            missDistSq = closestPoint.distanceToSqr(playerTorsoCenter);
+            if (missDistSq > corridorSq) {
+                return new Assessment(proj.entityId, Action.NONE, proj.position, Vec3.ZERO, tClosest, dist);
+            }
         }
 
         Vec3 sourceDir = proj.position.subtract(playerTorsoCenter);
@@ -213,7 +286,7 @@ public final class ProjectileThreat {
             return new Assessment(proj.entityId, Action.SHIELD, proj.position, sourceDir, tClosest, dist);
         }
         // 3. Otherwise sidestep perpendicular to trajectory
-        if (tClosest <= 12.0) {
+        if (tClosest <= 14.0) {
             return new Assessment(proj.entityId, Action.SIDESTEP, proj.position, sourceDir, tClosest, dist);
         }
         return new Assessment(proj.entityId, Action.NONE, proj.position, sourceDir, tClosest, dist);

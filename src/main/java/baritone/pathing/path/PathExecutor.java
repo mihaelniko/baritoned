@@ -27,6 +27,7 @@ import baritone.api.utils.*;
 import baritone.api.utils.input.Input;
 import baritone.behavior.PathingBehavior;
 import baritone.pathing.calc.AbstractNodeCostSearch;
+import baritone.pathing.movement.CalculationContext;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.MovementHelper;
 import baritone.pathing.movement.MovementState;
@@ -72,6 +73,9 @@ public class PathExecutor implements IPathExecutor, Helper {
     private HashSet<BlockPos> toBreak = new HashSet<>();
     private HashSet<BlockPos> toPlace = new HashSet<>();
     private HashSet<BlockPos> toWalkInto = new HashSet<>();
+    private Set<BlockPos> unmodifiableToBreak = Collections.unmodifiableSet(toBreak);
+    private Set<BlockPos> unmodifiableToPlace = Collections.unmodifiableSet(toPlace);
+    private Set<BlockPos> unmodifiableToWalkInto = Collections.unmodifiableSet(toWalkInto);
 
     private final LongOpenHashSet selfModifiedBlocks = new LongOpenHashSet();
     private final LongArrayFIFOQueue selfModifiedOrder = new LongArrayFIFOQueue();
@@ -82,15 +86,27 @@ public class PathExecutor implements IPathExecutor, Helper {
 
     private final PathingBehavior behavior;
     private final IPlayerContext ctx;
+    private final CalculationContext boundCalcContext;
 
     private boolean sprintNextTick;
     private SprintJump flight;
+    private int lastUnsafeSprintLogPos = -1;
+    private int lastSideAscendLogPos = -1;
 
     public PathExecutor(PathingBehavior behavior, IPath path) {
+        this(behavior, path, null);
+    }
+
+    public PathExecutor(PathingBehavior behavior, IPath path, CalculationContext calcContext) {
         this.behavior = behavior;
         this.ctx = behavior == null ? null : behavior.ctx;
         this.path = path;
         this.pathPosition = 0;
+        this.boundCalcContext = calcContext;
+    }
+
+    public CalculationContext getCalculationContext() {
+        return boundCalcContext != null ? boundCalcContext : behavior.secretInternalGetCalculationContext();
     }
 
     /**
@@ -142,7 +158,7 @@ public class PathExecutor implements IPathExecutor, Helper {
         Pair<Double, BlockPos> status = closestPathPos(path);
         if (possiblyOffPath(status, MAX_DIST_FROM_PATH)) {
             ticksAway++;
-            System.out.println("FAR AWAY FROM PATH FOR " + ticksAway + " TICKS. Current distance: " + status.first() + ". Threshold: " + MAX_DIST_FROM_PATH);
+            logDebug("FAR AWAY FROM PATH FOR " + ticksAway + " TICKS. Current distance: " + status.first() + ". Threshold: " + MAX_DIST_FROM_PATH);
             if (ticksAway > MAX_TICKS_AWAY) {
                 logDebug("Too far away from path for too long, cancelling path");
                 cancel();
@@ -191,6 +207,9 @@ public class PathExecutor implements IPathExecutor, Helper {
             toBreak = newBreak;
             toPlace = newPlace;
             toWalkInto = newWalkInto;
+            unmodifiableToBreak = Collections.unmodifiableSet(newBreak);
+            unmodifiableToPlace = Collections.unmodifiableSet(newPlace);
+            unmodifiableToWalkInto = Collections.unmodifiableSet(newWalkInto);
             recalcBP = false;
         }
         /*long end = System.nanoTime() / 1000000L;
@@ -199,25 +218,26 @@ public class PathExecutor implements IPathExecutor, Helper {
         }*/
         if (pathPosition < path.movements().size() - 1) {
             IMovement next = path.movements().get(pathPosition + 1);
-            if (!behavior.baritone.bsi.worldContainsLoadedChunk(next.getDest().x, next.getDest().z)) {
+            if (!bsi.worldContainsLoadedChunk(next.getDest().x, next.getDest().z)) {
                 logDebug("Pausing since destination is at edge of loaded chunks");
                 clearKeys();
                 return true;
             }
         }
+        CalculationContext execCalcContext = getCalculationContext();
         boolean canCancel = movement.safeToCancel();
         if (costEstimateIndex == null || costEstimateIndex != pathPosition) {
             costEstimateIndex = pathPosition;
             // do this only once, when the movement starts, and deliberately get the cost as cached when this path was calculated, not the cost as it is right now
             currentMovementOriginalCostEstimate = movement.getCost();
             for (int i = 1; i < Baritone.settings().costVerificationLookahead.value && pathPosition + i < path.length() - 1; i++) {
-                if (((Movement) path.movements().get(pathPosition + i)).calculateCost(behavior.secretInternalGetCalculationContext()) >= ActionCosts.COST_INF && canCancel) {
+                if (((Movement) path.movements().get(pathPosition + i)).calculateCost(execCalcContext) >= ActionCosts.COST_INF && canCancel) {
                     handleObstacleOrCancel(pathPosition + i, "Something has changed in the world and a future movement has become impossible.");
                     return true;
                 }
             }
         }
-        double currentCost = movement.recalculateCost(behavior.secretInternalGetCalculationContext());
+        double currentCost = movement.recalculateCost(execCalcContext);
         if (currentCost >= ActionCosts.COST_INF && canCancel) {
             handleObstacleOrCancel(pathPosition, "Something has changed in the world and this movement has become impossible.");
             return true;
@@ -249,6 +269,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 ctx.player().setSprinting(false); // letting go of control doesn't make you stop sprinting actually
             }
             if (flight == null && ctx.player().isAlive() && tickStuckWatchdog(movementStatus, bpChangedThisTick, ctx.player().position(), movement.getDest(), Baritone.settings().stuckWatchdogTicks.value)) {
+                behavior.recordFailedMovementDest(movement.getDest());
                 if (canCancel) {
                     handleObstacleOrCancel(pathPosition, "Stuck watchdog triggered after " + ticksStuckRunning + " running ticks");
                 } else {
@@ -264,6 +285,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                 // ticksOnCurrent is greater than recalculateCost + 100
                 // this is why we cache cost at the beginning, and don't recalculate for this comparison every tick
                 logDebug("This movement has taken too long (" + ticksOnCurrent + " ticks, expected " + currentMovementOriginalCostEstimate + "). Cancelling.");
+                behavior.recordFailedMovementDest(movement.getDest());
                 cancel();
                 return true;
             }
@@ -410,7 +432,16 @@ public class PathExecutor implements IPathExecutor, Helper {
         }
         IMovement current = path.movements().get(pathPosition);
 
+        // Never sprint or sprint-jump directly into an unplaced bridge movement over a drop!
+        if (pathPosition + 1 < path.movements().size()) {
+            IMovement nextMove = path.movements().get(pathPosition + 1);
+            if (nextMove instanceof MovementTraverse && !MovementHelper.canWalkOn(ctx, nextMove.getDest().below())) {
+                return false;
+            }
+        }
+
         if (Baritone.settings().sprintJumping.value && !behavior.baritone.getInputOverrideHandler().isInputForcedDown(Input.SNEAK)
+                && !MovementHelper.hasExposedDropNeighbor(ctx, ctx.playerFeet())
                 && (flight = SprintJump.plan(ctx, path, pathPosition)) != null) {
             steer(true);
             return true;
@@ -428,7 +459,8 @@ public class PathExecutor implements IPathExecutor, Helper {
                     onTick();
                     behavior.baritone.getInputOverrideHandler().setInputForceState(Input.JUMP, true);
                     return true;
-                } else {
+                } else if (lastSideAscendLogPos != pathPosition) {
+                    lastSideAscendLogPos = pathPosition;
                     logDebug("Too far to the side to safely sprint ascend");
                 }
             }
@@ -466,7 +498,10 @@ public class PathExecutor implements IPathExecutor, Helper {
                 }
             }
             if (((MovementDescend) current).safeMode() && !((MovementDescend) current).skipToAscend()) {
-                logDebug("Sprinting would be unsafe");
+                if (lastUnsafeSprintLogPos != pathPosition) {
+                    lastUnsafeSprintLogPos = pathPosition;
+                    logDebug("Sprinting would be unsafe");
+                }
                 return false;
             }
 
@@ -913,7 +948,7 @@ public class PathExecutor implements IPathExecutor, Helper {
     }
 
     public PathExecutor replaceWithRepairedPath(IPath repairedPath, int startPosIdx) {
-        PathExecutor ret = new PathExecutor(behavior, repairedPath);
+        PathExecutor ret = new PathExecutor(behavior, repairedPath, boundCalcContext);
         ret.pathPosition = startPosIdx;
         ret.copySelfModifiedFrom(this);
         return ret;
@@ -946,7 +981,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                         "Path has end %s instead of %s after splicing",
                         path.getDest(), next.getPath().getDest()));
             }
-            PathExecutor ret = new PathExecutor(behavior, path);
+            PathExecutor ret = new PathExecutor(behavior, path, boundCalcContext);
             ret.pathPosition = pathPosition;
             ret.currentMovementOriginalCostEstimate = currentMovementOriginalCostEstimate;
             ret.costEstimateIndex = costEstimateIndex;
@@ -970,7 +1005,7 @@ public class PathExecutor implements IPathExecutor, Helper {
                         newPath.getDest(), path.getDest()));
             }
             logDebug("Discarding earliest segment movements, length cut from " + path.length() + " to " + newPath.length());
-            PathExecutor ret = new PathExecutor(behavior, newPath);
+            PathExecutor ret = new PathExecutor(behavior, newPath, boundCalcContext);
             ret.pathPosition = pathPosition - cutoffAmt;
             ret.currentMovementOriginalCostEstimate = currentMovementOriginalCostEstimate;
             if (costEstimateIndex != null) {
@@ -1001,15 +1036,15 @@ public class PathExecutor implements IPathExecutor, Helper {
     }
 
     public Set<BlockPos> toBreak() {
-        return Collections.unmodifiableSet(toBreak);
+        return unmodifiableToBreak;
     }
 
     public Set<BlockPos> toPlace() {
-        return Collections.unmodifiableSet(toPlace);
+        return unmodifiableToPlace;
     }
 
     public Set<BlockPos> toWalkInto() {
-        return Collections.unmodifiableSet(toWalkInto);
+        return unmodifiableToWalkInto;
     }
 
     public boolean isSprinting() {

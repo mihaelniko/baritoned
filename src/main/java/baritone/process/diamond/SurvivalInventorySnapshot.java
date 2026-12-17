@@ -70,6 +70,7 @@ public final class SurvivalInventorySnapshot {
     public final int totalLogs;
     public final int totalPlanks;
     public final int totalSticks;
+    public final int plankCraftableEquivalent;
     public final int woodPlankEquivalent;
 
     public final int cobbleEquivalent;
@@ -81,18 +82,30 @@ public final class SurvivalInventorySnapshot {
 
     public final ToolTier bestPickaxeTier;
     public final int bestPickaxeDurability;
+    public final int bestUsablePickaxeDurability;
+    public final int totalIronOrBetterPickaxeDurability;
+    public final int healthyDiamondPickaxes;
     public final int healthyIronOrBetterPickaxes;
     public final int healthyStoneOrBetterPickaxes;
+    public final int healthyStoneOnlyPickaxes;
     public final int healthyWoodOrBetterPickaxes;
 
     public final boolean hasCraftingTable;
     public final boolean hasFurnace;
+    public final int furnaceCount;
     public final boolean hasShield;
+    public final boolean hasHealthyShield;
     public final boolean hasStoneOrBetterWeapon;
+    public final boolean hasStoneOrBetterSword;
     public final boolean hasIronOrBetterWeapon;
+    public final boolean hasDiamondOrBetterWeapon;
     public final boolean hasStoneOrBetterAxe;
 
     public final Item nextMissingIronArmorPiece;
+    public final Item nextMissingDiamondArmorPiece;
+    public final List<Item> missingDiamondArmorPieces;
+    public final int ironOrBetterArmorCount;
+    public final boolean hasFullDiamondArmor;
     public final int safeFoodNutrition;
     public final int wheatEquivalent;
     public final Item primaryRawFoodItem;
@@ -116,16 +129,27 @@ public final class SurvivalInventorySnapshot {
             int diamondCount,
             ToolTier bestPickaxeTier,
             int bestPickaxeDurability,
+            int bestUsablePickaxeDurability,
+            int totalIronOrBetterPickaxeDurability,
+            int healthyDiamondPickaxes,
             int healthyIronOrBetterPickaxes,
             int healthyStoneOrBetterPickaxes,
+            int healthyStoneOnlyPickaxes,
             int healthyWoodOrBetterPickaxes,
             boolean hasCraftingTable,
-            boolean hasFurnace,
+            int furnaceCount,
             boolean hasShield,
+            boolean hasHealthyShield,
             boolean hasStoneOrBetterWeapon,
+            boolean hasStoneOrBetterSword,
             boolean hasIronOrBetterWeapon,
+            boolean hasDiamondOrBetterWeapon,
             boolean hasStoneOrBetterAxe,
             Item nextMissingIronArmorPiece,
+            Item nextMissingDiamondArmorPiece,
+            List<Item> missingDiamondArmorPieces,
+            int ironOrBetterArmorCount,
+            boolean hasFullDiamondArmor,
             int safeFoodNutrition,
             int wheatEquivalent,
             Item primaryRawFoodItem,
@@ -139,7 +163,8 @@ public final class SurvivalInventorySnapshot {
         this.totalLogs = totalLogs;
         this.totalPlanks = totalPlanks;
         this.totalSticks = totalSticks;
-        this.woodPlankEquivalent = totalLogs * 4 + totalPlanks + (totalSticks / 2);
+        this.plankCraftableEquivalent = totalLogs * 4 + totalPlanks;
+        this.woodPlankEquivalent = this.plankCraftableEquivalent + (totalSticks / 2);
         this.cobbleEquivalent = cobbleEquivalent;
         this.rawIronCount = rawIronCount;
         this.ironIngotCount = ironIngotCount;
@@ -148,16 +173,28 @@ public final class SurvivalInventorySnapshot {
         this.diamondCount = diamondCount;
         this.bestPickaxeTier = bestPickaxeTier;
         this.bestPickaxeDurability = bestPickaxeDurability;
+        this.bestUsablePickaxeDurability = bestUsablePickaxeDurability;
+        this.totalIronOrBetterPickaxeDurability = totalIronOrBetterPickaxeDurability;
+        this.healthyDiamondPickaxes = healthyDiamondPickaxes;
         this.healthyIronOrBetterPickaxes = healthyIronOrBetterPickaxes;
         this.healthyStoneOrBetterPickaxes = healthyStoneOrBetterPickaxes;
+        this.healthyStoneOnlyPickaxes = healthyStoneOnlyPickaxes;
         this.healthyWoodOrBetterPickaxes = healthyWoodOrBetterPickaxes;
         this.hasCraftingTable = hasCraftingTable;
-        this.hasFurnace = hasFurnace;
+        this.furnaceCount = Math.max(0, furnaceCount);
+        this.hasFurnace = this.furnaceCount > 0;
         this.hasShield = hasShield;
+        this.hasHealthyShield = hasHealthyShield;
         this.hasStoneOrBetterWeapon = hasStoneOrBetterWeapon;
+        this.hasStoneOrBetterSword = hasStoneOrBetterSword;
         this.hasIronOrBetterWeapon = hasIronOrBetterWeapon;
+        this.hasDiamondOrBetterWeapon = hasDiamondOrBetterWeapon;
         this.hasStoneOrBetterAxe = hasStoneOrBetterAxe;
         this.nextMissingIronArmorPiece = nextMissingIronArmorPiece;
+        this.nextMissingDiamondArmorPiece = nextMissingDiamondArmorPiece;
+        this.missingDiamondArmorPieces = Collections.unmodifiableList(missingDiamondArmorPieces);
+        this.ironOrBetterArmorCount = ironOrBetterArmorCount;
+        this.hasFullDiamondArmor = hasFullDiamondArmor;
         this.safeFoodNutrition = safeFoodNutrition;
         this.wheatEquivalent = wheatEquivalent;
         this.primaryRawFoodItem = primaryRawFoodItem;
@@ -166,6 +203,10 @@ public final class SurvivalInventorySnapshot {
         this.availableFuelTicks = availableFuelTicks;
         this.freeSlots = freeSlots;
         this.discardableJunkSlots = Collections.unmodifiableList(discardableJunkSlots);
+    }
+
+    public boolean hasHealthyDiamondPickaxe() {
+        return healthyDiamondPickaxes > 0;
     }
 
     public boolean hasHealthyIronOrBetterPickaxe() {
@@ -178,6 +219,19 @@ public final class SurvivalInventorySnapshot {
 
     public boolean hasHealthyWoodOrBetterPickaxe() {
         return healthyWoodOrBetterPickaxes > 0;
+    }
+
+    /**
+     * Returns true if inventory already holds at least {@code neededSticks} sticks, OR has enough
+     * craftable planks (2 planks -> 4 sticks) to cover the shortfall.
+     */
+    public boolean canSupplySticks(int neededSticks) {
+        if (neededSticks <= 0 || totalSticks >= neededSticks) {
+            return true;
+        }
+        int shortfall = neededSticks - totalSticks;
+        int batches = (shortfall + 3) / 4;
+        return plankCraftableEquivalent >= batches * 2;
     }
 
     public boolean hasSmeltFuelFor(int items) {
@@ -211,6 +265,26 @@ public final class SurvivalInventorySnapshot {
 
     public static boolean isCobbleForToolOrFurnace(Item item) {
         return item == Items.COBBLESTONE || item == Items.COBBLED_DEEPSLATE || item == Items.BLACKSTONE;
+    }
+
+    public boolean hasFullDiamondGear() {
+        return bestPickaxeTier.meets(ToolTier.DIAMOND) && hasDiamondOrBetterWeapon && hasFullDiamondArmor;
+    }
+
+    public static int diamondCostForArmorPiece(Item item) {
+        if (item == Items.DIAMOND_CHESTPLATE) {
+            return 8;
+        }
+        if (item == Items.DIAMOND_LEGGINGS) {
+            return 7;
+        }
+        if (item == Items.DIAMOND_HELMET) {
+            return 5;
+        }
+        if (item == Items.DIAMOND_BOOTS) {
+            return 4;
+        }
+        return 99;
     }
 
     public static int ironCostForArmorPiece(Item item) {
@@ -247,6 +321,31 @@ public final class SurvivalInventorySnapshot {
             int minBootstrapDurability,
             int minHealthyIronDurability
     ) {
+        return from(inventory, offhand, wornArmor, minBootstrapDurability, minHealthyIronDurability, false, false);
+    }
+
+    public static SurvivalInventorySnapshot from(
+            List<ItemStack> inventory,
+            ItemStack offhand,
+            Map<EquipmentSlot, ItemStack> wornArmor,
+            int minBootstrapDurability,
+            int minHealthyIronDurability,
+            boolean hasNearbyPlacedTable,
+            boolean hasNearbyPlacedFurnace
+    ) {
+        return from(inventory, offhand, wornArmor, minBootstrapDurability, minHealthyIronDurability,
+                hasNearbyPlacedTable, hasNearbyPlacedFurnace ? 1 : 0);
+    }
+
+    public static SurvivalInventorySnapshot from(
+            List<ItemStack> inventory,
+            ItemStack offhand,
+            Map<EquipmentSlot, ItemStack> wornArmor,
+            int minBootstrapDurability,
+            int minHealthyIronDurability,
+            boolean hasNearbyPlacedTable,
+            int nearbyPlacedFurnaces
+    ) {
         int bootstrapFloor = Math.max(BOOTSTRAP_PICKAXE_DURABILITY, minBootstrapDurability);
         int ironHealthyFloor = Math.max(Math.max(PICKAXE_HEALTHY_DURABILITY, bootstrapFloor + 6), minHealthyIronDurability);
         int burnableLogs = 0;
@@ -262,23 +361,35 @@ public final class SurvivalInventorySnapshot {
 
         ToolTier bestPickTier = ToolTier.NONE;
         int bestPickDur = 0;
+        int bestUsableIronPickDur = 0;
+        int bestUsableAnyPickDur = 0;
+        int totalIronPickDur = 0;
+        int healthyDiamondPicks = 0;
         int healthyIronPicks = 0;
         int healthyStonePicks = 0;
+        int healthyStoneOnlyPicks = 0;
         int healthyWoodPicks = 0;
 
-        boolean hasTable = false;
-        boolean hasFurnace = false;
+        boolean hasTable = hasNearbyPlacedTable;
+        int furnaceCount = Math.max(0, nearbyPlacedFurnaces);
         boolean hasShield = WeaponSelector.isShield(offhand);
+        boolean hasHealthyShield = hasShield && ToolReplacementMonitor.remainingDurability(offhand) > 65;
         boolean hasStoneWeapon = false;
+        boolean hasStoneSword = false;
         boolean hasIronWeapon = false;
+        boolean hasDiamondWeapon = false;
         boolean hasStoneAxe = false;
 
         EnumSet<EquipmentSlot> coveredArmorSlots = EnumSet.noneOf(EquipmentSlot.class);
+        EnumSet<EquipmentSlot> coveredDiamondArmorSlots = EnumSet.noneOf(EquipmentSlot.class);
         if (wornArmor != null) {
             for (EquipmentSlot slot : ArmorAndTotemEvaluator.ARMOR_SLOTS) {
                 ItemStack piece = wornArmor.get(slot);
                 if (isIronOrBetterArmor(piece)) {
                     coveredArmorSlots.add(slot);
+                }
+                if (isDiamondOrBetterArmor(piece)) {
+                    coveredDiamondArmorSlots.add(slot);
                 }
             }
         }
@@ -335,7 +446,7 @@ public final class SurvivalInventorySnapshot {
             } else if (item == Items.CRAFTING_TABLE) {
                 hasTable = true;
             } else if (item == Items.FURNACE || item == Items.BLAST_FURNACE || item == Items.SMOKER) {
-                hasFurnace = true;
+                furnaceCount += count;
             }
 
             if (AutoTorchProcess.isLightTorch(s)) {
@@ -343,6 +454,9 @@ public final class SurvivalInventorySnapshot {
             }
             if (WeaponSelector.isShield(s)) {
                 hasShield = true;
+                if (ToolReplacementMonitor.remainingDurability(s) > 65) {
+                    hasHealthyShield = true;
+                }
             }
 
             // Pickaxe evaluation
@@ -354,14 +468,29 @@ public final class SurvivalInventorySnapshot {
                     bestPickTier = pickTier;
                     bestPickDur = dur;
                 }
+                if (dur > ironHealthyFloor && pickTier.meets(ToolTier.DIAMOND)) {
+                    healthyDiamondPicks++;
+                }
                 if (dur > ironHealthyFloor && pickTier.meets(ToolTier.IRON)) {
                     healthyIronPicks++;
+                    totalIronPickDur += dur;
+                    if (dur > bestUsableIronPickDur) {
+                        bestUsableIronPickDur = dur;
+                    }
                 }
-                if (dur > bootstrapFloor && pickTier.meets(ToolTier.STONE)) {
-                    healthyStonePicks++;
-                }
-                if (dur > bootstrapFloor && pickTier.meets(ToolTier.WOOD)) {
-                    healthyWoodPicks++;
+                if (dur > bootstrapFloor) {
+                    if (dur > bestUsableAnyPickDur) {
+                        bestUsableAnyPickDur = dur;
+                    }
+                    if (pickTier.meets(ToolTier.STONE)) {
+                        healthyStonePicks++;
+                    }
+                    if (pickTier == ToolTier.STONE) {
+                        healthyStoneOnlyPicks++;
+                    }
+                    if (pickTier.meets(ToolTier.WOOD)) {
+                        healthyWoodPicks++;
+                    }
                 }
             }
 
@@ -369,13 +498,18 @@ public final class SurvivalInventorySnapshot {
             int remDur = ToolReplacementMonitor.remainingDurability(s);
             if (remDur > bootstrapFloor) {
                 if (item == Items.STONE_SWORD || item == Items.COPPER_SWORD || item == Items.IRON_SWORD
-                        || item == Items.DIAMOND_SWORD || item == Items.NETHERITE_SWORD
-                        || item == Items.STONE_AXE || item == Items.COPPER_AXE || item == Items.IRON_AXE
+                        || item == Items.DIAMOND_SWORD || item == Items.NETHERITE_SWORD) {
+                    hasStoneSword = true;
+                    hasStoneWeapon = true;
+                } else if (item == Items.STONE_AXE || item == Items.COPPER_AXE || item == Items.IRON_AXE
                         || item == Items.DIAMOND_AXE || item == Items.NETHERITE_AXE) {
                     hasStoneWeapon = true;
                 }
                 if (item == Items.IRON_SWORD || item == Items.DIAMOND_SWORD || item == Items.NETHERITE_SWORD) {
                     hasIronWeapon = true;
+                }
+                if (item == Items.DIAMOND_SWORD || item == Items.NETHERITE_SWORD) {
+                    hasDiamondWeapon = true;
                 }
                 if (item == Items.STONE_AXE || item == Items.COPPER_AXE || item == Items.IRON_AXE
                         || item == Items.DIAMOND_AXE || item == Items.NETHERITE_AXE) {
@@ -383,11 +517,17 @@ public final class SurvivalInventorySnapshot {
                 }
             }
 
-            // Carried iron-or-better armor (pending auto-equip)
+            // Carried iron-or-better & diamond-or-better armor (pending auto-equip)
             if (isIronOrBetterArmor(s)) {
                 Equippable eq = s.get(DataComponents.EQUIPPABLE);
                 if (eq != null && eq.slot().isArmor()) {
                     coveredArmorSlots.add(eq.slot());
+                }
+            }
+            if (isDiamondOrBetterArmor(s)) {
+                Equippable eq = s.get(DataComponents.EQUIPPABLE);
+                if (eq != null && eq.slot().isArmor()) {
+                    coveredDiamondArmorSlots.add(eq.slot());
                 }
             }
 
@@ -428,21 +568,42 @@ public final class SurvivalInventorySnapshot {
             }
         }
 
-        // Next missing iron armor piece in protection-efficiency order: Chestplate -> Leggings -> Boots -> Helmet
+        // Next missing iron armor piece: Chestplate (8, +6 armor) -> Boots (4, +2 armor, stays worn
+        // until the very last Diamond piece!) -> Leggings (7) -> Helmet (5)
         Item nextArmor = null;
         if (!coveredArmorSlots.contains(EquipmentSlot.CHEST)) {
             nextArmor = Items.IRON_CHESTPLATE;
-        } else if (!coveredArmorSlots.contains(EquipmentSlot.LEGS)) {
-            nextArmor = Items.IRON_LEGGINGS;
         } else if (!coveredArmorSlots.contains(EquipmentSlot.FEET)) {
             nextArmor = Items.IRON_BOOTS;
+        } else if (!coveredArmorSlots.contains(EquipmentSlot.LEGS)) {
+            nextArmor = Items.IRON_LEGGINGS;
         } else if (!coveredArmorSlots.contains(EquipmentSlot.HEAD)) {
             nextArmor = Items.IRON_HELMET;
         }
 
+        // Missing diamond armor pieces in protection-efficiency order: Chestplate (8) -> Leggings (7) -> Helmet (5) -> Boots (4)
+        List<Item> missingDiamondArmor = new ArrayList<>(4);
+        if (!coveredDiamondArmorSlots.contains(EquipmentSlot.CHEST)) {
+            missingDiamondArmor.add(Items.DIAMOND_CHESTPLATE);
+        }
+        if (!coveredDiamondArmorSlots.contains(EquipmentSlot.LEGS)) {
+            missingDiamondArmor.add(Items.DIAMOND_LEGGINGS);
+        }
+        if (!coveredDiamondArmorSlots.contains(EquipmentSlot.HEAD)) {
+            missingDiamondArmor.add(Items.DIAMOND_HELMET);
+        }
+        if (!coveredDiamondArmorSlots.contains(EquipmentSlot.FEET)) {
+            missingDiamondArmor.add(Items.DIAMOND_BOOTS);
+        }
+        Item nextDiamondArmor = missingDiamondArmor.isEmpty() ? null : missingDiamondArmor.get(0);
+        boolean fullDiamondArmor = missingDiamondArmor.isEmpty();
+
         int free = inventory == null ? 0 : SupplyPlanner.countFreeSlots(inventory);
         List<Integer> junk = InventoryJunkManager.selectDiscardSlots(
-                inventory, InventoryJunkManager.DEFAULT_KEEP_COBBLE_RESERVE);
+                inventory, InventoryJunkManager.DEFAULT_KEEP_COBBLE_RESERVE, safeFoodNutr);
+
+        int bestUsableCombined = Math.max(bestUsableIronPickDur, bestUsableAnyPickDur);
+        int bestUsablePickDur = bestUsableCombined > 0 ? bestUsableCombined : bestPickDur;
 
         return new SurvivalInventorySnapshot(
                 burnableLogs,
@@ -457,16 +618,27 @@ public final class SurvivalInventorySnapshot {
                 diamonds,
                 bestPickTier,
                 bestPickDur,
+                bestUsablePickDur,
+                totalIronPickDur,
+                healthyDiamondPicks,
                 healthyIronPicks,
                 healthyStonePicks,
+                healthyStoneOnlyPicks,
                 healthyWoodPicks,
                 hasTable,
-                hasFurnace,
+                furnaceCount,
                 hasShield,
+                hasHealthyShield,
                 hasStoneWeapon,
+                hasStoneSword,
                 hasIronWeapon,
+                hasDiamondWeapon,
                 hasStoneAxe,
                 nextArmor,
+                nextDiamondArmor,
+                missingDiamondArmor,
+                coveredArmorSlots.size(),
+                fullDiamondArmor,
                 safeFoodNutr,
                 wheatEq,
                 primaryRaw,
@@ -478,16 +650,32 @@ public final class SurvivalInventorySnapshot {
         );
     }
 
+    private static boolean isDiamondOrBetterArmor(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        Item item = stack.getItem();
+        return item == Items.DIAMOND_HELMET || item == Items.DIAMOND_CHESTPLATE
+                || item == Items.DIAMOND_LEGGINGS || item == Items.DIAMOND_BOOTS
+                || item == Items.NETHERITE_HELMET || item == Items.NETHERITE_CHESTPLATE
+                || item == Items.NETHERITE_LEGGINGS || item == Items.NETHERITE_BOOTS;
+    }
+
     private static boolean isIronOrBetterArmor(ItemStack stack) {
         if (stack == null || stack.isEmpty()) {
             return false;
         }
         Item item = stack.getItem();
-        return item == Items.IRON_HELMET || item == Items.IRON_CHESTPLATE
-                || item == Items.IRON_LEGGINGS || item == Items.IRON_BOOTS
-                || item == Items.DIAMOND_HELMET || item == Items.DIAMOND_CHESTPLATE
-                || item == Items.DIAMOND_LEGGINGS || item == Items.DIAMOND_BOOTS
-                || item == Items.NETHERITE_HELMET || item == Items.NETHERITE_CHESTPLATE
-                || item == Items.NETHERITE_LEGGINGS || item == Items.NETHERITE_BOOTS;
+        if (isDiamondOrBetterArmor(stack)) {
+            return true;
+        }
+        boolean isIron = item == Items.IRON_HELMET || item == Items.IRON_CHESTPLATE
+                || item == Items.IRON_LEGGINGS || item == Items.IRON_BOOTS;
+        if (!isIron) {
+            return false;
+        }
+        // Require > 20 durability on Iron armor so a 2-durability Iron Chestplate doesn't hide
+        // the need to replace it before it breaks in Hard-Mode cave combat!
+        return ToolReplacementMonitor.remainingDurability(stack) > 20;
     }
 }

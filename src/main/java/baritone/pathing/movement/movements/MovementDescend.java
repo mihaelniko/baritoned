@@ -21,6 +21,7 @@ import baritone.Baritone;
 import baritone.api.IBaritone;
 import baritone.api.pathing.movement.MovementStatus;
 import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.Rotation;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.CalculationContext;
@@ -96,9 +97,16 @@ public class MovementDescend extends Movement {
             return;
         }
 
-        Block fromDown = context.get(x, y - 1, z).getBlock();
+        BlockState srcDownState = context.get(x, y - 1, z);
+        Block fromDown = srcDownState.getBlock();
         if (MovementHelper.isClimbable(fromDown)) {
             return;
+        }
+        if (totalCost > 0 && MovementHelper.isWater(srcDownState) && !MovementHelper.mustBeSolidToWalkOn(context, x, y - 1, z, srcDownState)) {
+            totalCost *= 5;
+            if (totalCost >= COST_INF) {
+                return;
+            }
         }
 
         // A
@@ -131,7 +139,8 @@ public class MovementDescend extends Movement {
             // use this ratio to apply the soul sand speed penalty to our 0.8 block distance
             walk *= context.soulSandWalkCost / context.walkOneBlockCost;
         }
-        totalCost += walk + Math.max(context.fallCost(1), context.centerAfterFallCost);
+        totalCost += walk + Math.max(context.fallCost(1), context.centerAfterFallCost)
+                + context.additionalWalkOnCost(destX, y - 2, destZ, below);
         res.x = destX;
         res.y = y - 1;
         res.z = destZ;
@@ -187,7 +196,9 @@ public class MovementDescend extends Movement {
                 res.x = destX;
                 res.y = newY;
                 res.z = destZ;
-                res.cost = tentativeCost;// TODO incorporate water swim up cost?
+                res.cost = tentativeCost
+                        + context.walkOnWaterOnePenalty
+                        + context.additionalWalkOnCost(destX, newY - 1, destZ, ontoBlock);
                 return false;
             }
             if (reachedMinimum && context.allowFallIntoLava && MovementHelper.isLava(ontoBlock)) {
@@ -220,7 +231,7 @@ public class MovementDescend extends Movement {
                 res.x = destX;
                 res.y = newY + 1;
                 res.z = destZ;
-                res.cost = tentativeCost;
+                res.cost = tentativeCost + context.additionalWalkOnCost(destX, newY, destZ, ontoBlock);
                 return false;
             }
             if (reachedMinimum
@@ -232,7 +243,8 @@ public class MovementDescend extends Movement {
                 res.x = destX;
                 res.y = newY + 1;// this is the block we're falling onto, so dest is +1
                 res.z = destZ;
-                res.cost = tentativeCost + context.placeBucketCost();
+                res.cost = tentativeCost + context.placeBucketCost()
+                        + context.additionalWalkOnCost(destX, newY, destZ, ontoBlock);
                 return true;
             } else {
                 return false;
@@ -249,7 +261,9 @@ public class MovementDescend extends Movement {
 
         BlockPos playerFeet = ctx.playerFeet();
         BlockPos fakeDest = new BlockPos(dest.getX() * 2 - src.getX(), dest.getY(), dest.getZ() * 2 - src.getZ());
-        if ((playerFeet.equals(dest) || playerFeet.equals(fakeDest)) && (MovementHelper.isLiquid(ctx, dest) || ctx.player().position().y - dest.getY() < 0.5)) { // lilypads
+        boolean isSafeMode = safeMode();
+        if ((playerFeet.equals(dest) || (!isSafeMode && playerFeet.equals(fakeDest)))
+                && (MovementHelper.isLiquid(ctx, dest) || ctx.player().position().y - dest.getY() < 0.5)) { // lilypads
             // Wait until we're actually on the ground before saying we're done because sometimes we continue to fall if the next action starts immediately
             return state.setStatus(MovementStatus.SUCCESS);
             /* else {
@@ -263,16 +277,26 @@ public class MovementDescend extends Movement {
             return state;
         }
 
-        if (safeMode()) {
+        if (isSafeMode) {
             double destX = (src.getX() + 0.5) * 0.17 + (dest.getX() + 0.5) * 0.83;
             double destZ = (src.getZ() + 0.5) * 0.17 + (dest.getZ() + 0.5) * 0.83;
-            state.setTarget(new MovementState.MovementTarget(
-                    RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
-                            new Vec3(destX, dest.getY(), destZ),
-                            ctx.playerRotations()).withPitch(ctx.playerRotations().getPitch()),
-                    false
-            )).setInput(Input.MOVE_FORWARD, true);
-            return state;
+            Rotation target = RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
+                    new Vec3(destX, dest.getY(), destZ),
+                    ctx.playerRotations()).withPitch(ctx.playerRotations().getPitch());
+            state.setTarget(new MovementState.MovementTarget(target, false));
+            state.setInput(Input.SPRINT, false);
+            if (Baritone.settings().slewRateAiming.value && !Baritone.settings().freeLook.value && ctx.player().onGround()) {
+                boolean exposedLedge = MovementHelper.hasExposedDropNeighbor(ctx, playerFeet);
+                float yawErr = Math.abs(Rotation.normalizeYaw(target.getYaw() - ctx.playerRotations().getYaw()));
+                if (MovementHelper.shouldWaitForYawAlignment(yawErr, exposedLedge)) {
+                    state.setInput(Input.MOVE_FORWARD, false);
+                    if (MovementHelper.shouldSneakOnLedge(true, ctx.player().isInWater(), false, true, exposedLedge)) {
+                        state.setInput(Input.SNEAK, true);
+                    }
+                    return state;
+                }
+            }
+            return state.setInput(Input.MOVE_FORWARD, true);
         }
         double diffX = ctx.player().position().x - (dest.getX() + 0.5);
         double diffZ = ctx.player().position().z - (dest.getZ() + 0.5);
@@ -281,7 +305,7 @@ public class MovementDescend extends Movement {
         double z = ctx.player().position().z - (src.getZ() + 0.5);
         double fromStart = Math.sqrt(x * x + z * z);
 
-        state.setInput(Input.SNEAK, Baritone.settings().allowWalkOnMagmaBlocks.value && ctx.world().getBlockState(ctx.player().blockPosition().below()).is(Blocks.MAGMA_BLOCK) && !MovementHelper.hasFrostWalker(ctx));
+        state.setInput(Input.SNEAK, ctx.world().getBlockState(ctx.player().blockPosition().below()).is(Blocks.MAGMA_BLOCK) && !MovementHelper.hasFrostWalker(ctx));
 
         if (!playerFeet.equals(dest) || ab > 0.25) {
             if (numTicks++ < 20 && fromStart < 1.25) {
@@ -308,6 +332,12 @@ public class MovementDescend extends Movement {
             if (MovementHelper.avoidWalkingInto(BlockStateInterface.get(ctx, into.above(y)))) {
                 return true;
             }
+        }
+        // If stepping past dest into `into` (fakeDest) drops >= 2 blocks (e.g. a ravine/cavern cliff
+        // or lava pit directly beyond this step-down), force safeMode so we aim onto dest instead of
+        // charging at fakeDest and sailing off the cliff!
+        if (!MovementHelper.canWalkOn(ctx, into.below()) && !MovementHelper.canWalkOn(ctx, into.below(2))) {
+            return true;
         }
         return false;
     }

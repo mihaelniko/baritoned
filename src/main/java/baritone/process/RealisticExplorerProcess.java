@@ -31,6 +31,9 @@ import baritone.api.utils.Rotation;
 import baritone.api.utils.RotationUtils;
 import baritone.api.utils.input.Input;
 import baritone.pathing.movement.MovementHelper;
+import baritone.process.craft.ToolTier;
+import baritone.process.diamond.HumanResourceScanner;
+import baritone.process.diamond.SurvivalInventorySnapshot;
 import baritone.process.explorer.BranchMinePlanner;
 import baritone.process.explorer.CaveFrontierTracker;
 import baritone.process.explorer.NaturalTerrainCalculationContext;
@@ -42,6 +45,7 @@ import baritone.utils.PathingCommandContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Block;
 
 import java.util.*;
 
@@ -63,6 +67,7 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
     private BlockPos activeTarget;
     private BlockPos lastPlayerPos;
     private int ticksOnTarget;
+    private int scanTickCounter;
     private String statusText = "Realistic Explorer";
 
     public RealisticExplorerProcess(Baritone baritone) {
@@ -80,6 +85,7 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
         this.activeTarget = null;
         this.lastPlayerPos = null;
         this.ticksOnTarget = 0;
+        this.scanTickCounter = 0;
         this.statusText = "Realistic Explorer (" + this.mode.name().toLowerCase(Locale.US) + ")";
     }
 
@@ -116,27 +122,43 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
         double hz = lastPlayerPos != null ? feet.z - lastPlayerPos.getZ() : 0.0;
         lastPlayerPos = feet;
 
-        // 1. Line-of-sight visible ore vein mining (zero x-ray!)
+        scanTickCounter++;
+        // 1. Line-of-sight visible ore vein mining (zero x-ray, filtered to carried pickaxe harvest tier!)
         if (Baritone.settings().rexploreMineVisibleOres.value) {
             if (calcFailed && veinMiner.hasActiveVein()) {
                 veinMiner.blacklistActiveVein();
             }
-            boolean hasNightVision = ctx.player().hasEffect(MobEffects.NIGHT_VISION);
-            List<BlockPos> vein = veinMiner.updateSpottedVein(
-                    bsi,
-                    feet,
-                    ctx.playerRotations(),
-                    ctx.world().getGameTime(),
-                    10,
-                    Baritone.settings().humanVisionFovDeg.value,
-                    Baritone.settings().humanVisionMinLight.value,
-                    hasNightVision,
-                    Baritone.settings().humanReactionDelayTicks.value,
-                    pos -> Math.max(
-                            ctx.world().getBrightness(LightLayer.BLOCK, pos),
-                            ctx.world().getBrightness(LightLayer.SKY, pos)
-                    )
-            );
+            ToolTier pickTier = SurvivalInventorySnapshot.from(
+                    ctx.player().getInventory().getNonEquipmentItems(),
+                    ctx.player().getOffhandItem(),
+                    Collections.emptyMap()
+            ).bestPickaxeTier;
+            Set<Block> harvestableOres = pickTier != null
+                    ? HumanResourceScanner.allowedOresForTier(pickTier, true, true)
+                    : Collections.emptySet();
+            boolean shouldScanOres = !harvestableOres.isEmpty() && (veinMiner.hasActiveVein() || (scanTickCounter % 3) == 0);
+            List<BlockPos> vein = Collections.emptyList();
+            if (shouldScanOres) {
+                boolean hasNightVision = ctx.player().hasEffect(MobEffects.NIGHT_VISION);
+                vein = veinMiner.updateSpottedVein(
+                        bsi,
+                        feet,
+                        ctx.playerRotations(),
+                        ctx.world().getGameTime(),
+                        10,
+                        Baritone.settings().humanVisionFovDeg.value,
+                        Baritone.settings().humanVisionMinLight.value,
+                        hasNightVision,
+                        Baritone.settings().humanReactionDelayTicks.value,
+                        pos -> Math.max(
+                                ctx.world().getBrightness(LightLayer.BLOCK, pos),
+                                ctx.world().getBrightness(LightLayer.SKY, pos)
+                        ),
+                        harvestableOres,
+                        Collections.emptyMap(),
+                        true
+                );
+            }
             if (!vein.isEmpty()) {
                 // If any spotted ore block is directly reachable right now, mine it cleanly in place
                 // without unnecessarily excavating adjacent wall/floor stone.
@@ -161,7 +183,9 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
                         baritone.getInputOverrideHandler().clearAllKeys();
                         baritone.getLookBehavior().updateTarget(nearestRot, true);
                         MovementHelper.switchToBestToolFor(ctx, ctx.world().getBlockState(nearestReachable));
-                        if (ctx.isLookingAt(nearestReachable)) {
+                        boolean aimReady = !Baritone.settings().slewRateAiming.value
+                                || baritone.getLookBehavior().isAimSettled(Baritone.settings().humanAimSettleToleranceDeg.value);
+                        if (aimReady && ctx.isLookingAt(nearestReachable)) {
                             baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, true);
                         }
                         statusText = "Realistic Explorer (mining spotted vein: " + vein.size() + " blocks)";
@@ -171,10 +195,11 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
                 Goal[] oreGoals = vein.stream().map(GoalTwoBlocks::new).toArray(Goal[]::new);
                 Goal goal = oreGoals.length == 1 ? oreGoals[0] : new GoalComposite(oreGoals);
                 statusText = "Realistic Explorer (mining spotted vein: " + vein.size() + " blocks)";
+                final Set<Block> allowedOres = harvestableOres;
                 return new PathingCommandContext(
                         goal,
-                        PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH,
-                        new NaturalTerrainCalculationContext(baritone, false, VisibleVeinMiner.VALUABLE_ORES)
+                        PathingCommandType.REVALIDATE_GOAL_AND_PATH,
+                        () -> new NaturalTerrainCalculationContext(baritone, false, allowedOres)
                 );
             }
         }
@@ -198,11 +223,27 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
         }
         boolean canSeeSky = ctx.world().canSeeSky(feet);
         if (canSeeSky) {
-            // On the surface: roam naturally unless a visible cave entrance is spotted nearby
-            Optional<BlockPos> caveMouth = SurfaceRoamStrategy.detectVisibleCaveEntrance(bsi, feet, 16);
-            if (caveMouth.isPresent() && !caveTracker.isVisited(caveMouth.get().getX(), caveMouth.get().getY(), caveMouth.get().getZ())) {
-                activeTarget = caveMouth.get();
+            if (activeSubMode == Mode.CAVE && activeTarget != null
+                    && !ctx.world().canSeeSky(activeTarget)
+                    && !caveTracker.isVisited(activeTarget.getX(), activeTarget.getY(), activeTarget.getZ())
+                    && !caveTracker.isBlacklisted(activeTarget.getX(), activeTarget.getY(), activeTarget.getZ())) {
                 return Mode.CAVE;
+            }
+            if (activeSubMode == Mode.CAVE) {
+                activeTarget = null;
+            }
+            // On the surface: roam naturally unless a genuine shaded cave entrance is spotted nearby
+            if ((scanTickCounter % 10) == 0) {
+                Optional<BlockPos> caveMouth = SurfaceRoamStrategy.detectVisibleCaveEntrance(bsi, feet, 16);
+                if (caveMouth.isPresent()
+                        && !ctx.world().canSeeSky(caveMouth.get())
+                        && ctx.world().getBrightness(LightLayer.SKY, caveMouth.get()) <= 10
+                        && !caveTracker.isVisited(caveMouth.get().getX(), caveMouth.get().getY(), caveMouth.get().getZ())
+                        && !caveTracker.isBlacklisted(caveMouth.get().getX(), caveMouth.get().getY(), caveMouth.get().getZ())) {
+                    activeTarget = caveMouth.get();
+                    ticksOnTarget = 0;
+                    return Mode.CAVE;
+                }
             }
             return Mode.SURFACE;
         }
@@ -232,7 +273,8 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
                 ticksOnTarget = 0;
             } else if (mode == Mode.AUTO) {
                 // No more visible cave frontiers underground -> transition smoothly into branch mining
-                return tickBranch(feet, false);
+                activeSubMode = Mode.BRANCH;
+                return tickBranch(feet, calcFailed);
             } else {
                 // Pure CAVE mode with no local frontier: roam outward to find adjacent chambers
                 activeTarget = surfaceStrategy.chooseNextWaypoint(bsi, feet);
@@ -243,7 +285,7 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
         return new PathingCommandContext(
                 new GoalNear(activeTarget, 2),
                 PathingCommandType.REVALIDATE_GOAL_AND_PATH,
-                new NaturalTerrainCalculationContext(baritone, false, Collections.emptySet())
+                () -> new NaturalTerrainCalculationContext(baritone, false, Collections.emptySet())
         );
     }
 
@@ -268,7 +310,7 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
         return new PathingCommandContext(
                 new GoalNear(wp, 1),
                 PathingCommandType.REVALIDATE_GOAL_AND_PATH,
-                new NaturalTerrainCalculationContext(baritone, true, VisibleVeinMiner.VALUABLE_ORES)
+                () -> new NaturalTerrainCalculationContext(baritone, true, VisibleVeinMiner.VALUABLE_ORES)
         );
     }
 
@@ -281,7 +323,7 @@ public final class RealisticExplorerProcess extends BaritoneProcessHelper implem
         return new PathingCommandContext(
                 new GoalNear(wp, 3),
                 PathingCommandType.REVALIDATE_GOAL_AND_PATH,
-                new NaturalTerrainCalculationContext(baritone, false, Collections.emptySet())
+                () -> new NaturalTerrainCalculationContext(baritone, false, Collections.emptySet())
         );
     }
 

@@ -50,9 +50,11 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * MC {@code 26.3}-native Vehicle, Mount &amp; Boat Navigation Process.
@@ -94,8 +96,13 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
     private int targetEntityId = -1;
     private int placedBoatEntityId = -1;
     private BlockPos pendingBoatPlacePos;
+    private final Set<BlockPos> failedLaunchSpots = new HashSet<>();
+    private int launchCalcFailedTicks;
+    private int reclaimDropWaitTicks;
+    private boolean sawBoatEntityDuringReclaim;
     private boolean pickupBoatAfterDismount;
     private boolean autoBoatHasEnteredWater;
+    private boolean handoffGoalToGroundOnFinish;
 
     private List<Waypoint> currentWaypoints = List.of();
     private int waypointIndex;
@@ -317,6 +324,9 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         lastControlTick = tickCounter;
 
         if (needsSegmentCleanup) {
+            if (!isSafeToCancel) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
             needsSegmentCleanup = false;
             if (baritone != null && baritone.getInputOverrideHandler() != null) {
                 VehicleControlOutput.clearInputs(baritone.getInputOverrideHandler());
@@ -426,6 +436,9 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         if (!Baritone.settings().autoBoatOnWater.value || tickCounter < suppressAutoBoatUntilTick) {
             return false;
         }
+        if ((tickCounter % 5L) != 0L) {
+            return false;
+        }
         if (ctx == null || ctx.player() == null || ctx.world() == null) {
             return false;
         }
@@ -446,11 +459,11 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         if (goalPos == null || activeGoal.isInGoal(feet)) {
             return false;
         }
-        boolean hasBoat = VehicleClassifier.findBoatSlot(player) >= 0;
+        boolean hasBoat = VehicleClassifier.findBoatSlot(player) != -1;
         if (!hasBoat) {
             return false;
         }
-        BlockQuery query = VehicleRoutePlanner.fromBlockStateInterface(new BlockStateInterface(ctx));
+        BlockQuery query = VehicleRoutePlanner.fromBlockStateInterface(currentBsi());
         int minRun = Baritone.settings().rideAutoBoatMinWaterRun.value;
         int waterRun = VehicleRoutePlanner.measureForwardWaterRun(query, feet, goalPos, Math.max(24, minRun + 8));
         if (!shouldEngageAutoBoat(true, false, true, true, waterRun, minRun, false)) {
@@ -558,48 +571,79 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
 
     private PathingCommand tickPlaceCarriedBoat(LocalPlayer player, boolean calcFailed) {
         int boatSlot = VehicleClassifier.findBoatSlot(player);
-        if (boatSlot < 0) {
+        if (boatSlot == -1) {
             return finishProcess(false);
         }
-        BlockQuery query = VehicleRoutePlanner.fromBlockStateInterface(new BlockStateInterface(ctx));
+        BlockQuery query = VehicleRoutePlanner.fromBlockStateInterface(currentBsi());
         BlockPos goalPos = extractGoalPos(goal, ctx.playerFeet());
-        BlockPos launch = VehicleRoutePlanner.findBoatLaunchSpot(query, ctx.playerFeet(), goalPos, 10);
+        BlockPos launch = VehicleRoutePlanner.findBoatLaunchSpot(query, ctx.playerFeet(), goalPos, 10, failedLaunchSpots);
+        if (launch == null && !failedLaunchSpots.isEmpty()) {
+            failedLaunchSpots.clear();
+            launch = VehicleRoutePlanner.findBoatLaunchSpot(query, ctx.playerFeet(), goalPos, 10, null);
+        }
         if (launch == null) {
             logDirect("No clear water or ice launch spot found nearby for boat placement.");
             return finishProcess(false);
         }
 
-        double dist = player.position().distanceTo(Vec3.atCenterOf(launch));
-        if (dist > 3.2) {
-            if (calcFailed || phaseTicks > 180) {
+        boolean launchIsWater = !ctx.world().getFluidState(launch).isEmpty();
+        Vec3 aimTarget = new Vec3(launch.getX() + 0.5, launchIsWater ? launch.getY() + 0.85 : launch.getY() + 0.05, launch.getZ() + 0.5);
+        double placeReach = Math.min(4.2, Math.max(3.5, ctx.playerController().getBlockReachDistance() - 0.3));
+        double eyeDist = ctx.playerHead().distanceTo(aimTarget);
+        if (eyeDist > placeReach) {
+            if (calcFailed) {
+                launchCalcFailedTicks++;
+                failedLaunchSpots.add(launch.immutable());
+                if (launchCalcFailedTicks >= 4) {
+                    return finishProcess(true);
+                }
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
+            if (phaseTicks > 180) {
                 return finishProcess(true);
             }
             usedGroundPathing = true;
-            return new PathingCommand(new GoalNear(launch, 2), PathingCommandType.REVALIDATE_GOAL_AND_PATH);
+            BlockPos shoreStand = VehicleRoutePlanner.findDryShoreStandNear(query, launch, ctx.playerFeet());
+            Goal approachGoal = shoreStand != null
+                    ? new GoalBlock(shoreStand)
+                    : new GoalNear(launch, 2);
+            if (approachGoal.isInGoal(ctx.playerFeet())) {
+                approachGoal = new GoalBlock(launch);
+            }
+            return new PathingCommand(approachGoal, PathingCommandType.REVALIDATE_GOAL_AND_PATH);
         }
+        launchCalcFailedTicks = 0;
 
-        if (!ensureSlotOnHotbar(player, boatSlot)) {
+        InteractionHand boatHand = (boatSlot == VehicleClassifier.OFFHAND_SLOT)
+                ? InteractionHand.OFF_HAND
+                : InteractionHand.MAIN_HAND;
+        if (boatHand == InteractionHand.MAIN_HAND && !ensureSlotOnHotbar(player, boatSlot)) {
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
-        boolean launchIsWater = !ctx.world().getFluidState(launch).isEmpty();
-        Vec3 aimTarget = new Vec3(launch.getX() + 0.5, launchIsWater ? launch.getY() + 0.85 : launch.getY() + 0.05, launch.getZ() + 0.5);
         Rotation rot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), aimTarget, ctx.playerRotations());
         baritone.getLookBehavior().updateTarget(rot, true, true);
+        boolean slewWait = Baritone.settings().slewRateAiming.value && !baritone.getLookBehavior().isAimSettled(12.0);
+        if (slewWait && phaseTicks < 20) {
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+        }
 
         if (interactCooldownTicks <= 0) {
+            boolean teleportAim = !Baritone.settings().slewRateAiming.value && !Baritone.settings().humanMode.value;
             float prevYaw = player.getYRot();
             float prevPitch = player.getXRot();
-            player.setYRot(rot.getYaw());
-            player.setXRot(rot.getPitch());
+            if (teleportAim) {
+                player.setYRot(rot.getYaw());
+                player.setXRot(rot.getPitch());
+            }
             try {
                 // BoatItem places via Item.use() raycast (ClipContext.Fluid.ANY) along player's look vector!
-                ctx.playerController().processRightClick(player, ctx.world(), InteractionHand.MAIN_HAND);
+                ctx.playerController().processRightClick(player, ctx.world(), boatHand);
                 if (!launchIsWater) {
                     BlockHitResult hit = new BlockHitResult(aimTarget, Direction.UP, launch.below(), false);
-                    ctx.playerController().processRightClickBlock(player, ctx.world(), InteractionHand.MAIN_HAND, hit);
+                    ctx.playerController().processRightClickBlock(player, ctx.world(), boatHand, hit);
                 }
             } finally {
-                if (Baritone.settings().freeLook.value) {
+                if (teleportAim && Baritone.settings().freeLook.value) {
                     player.setYRot(prevYaw);
                     player.setXRot(prevPitch);
                 }
@@ -626,16 +670,19 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
             return tickMounting(player);
         }
         int slot = VehicleClassifier.findGearSlot(player, readiness.gearRequirement());
-        if (slot < 0) {
+        if (slot == -1) {
             return finishProcess(false);
         }
-        if (!ensureSlotOnHotbar(player, slot)) {
+        InteractionHand gearHand = (slot == VehicleClassifier.OFFHAND_SLOT)
+                ? InteractionHand.OFF_HAND
+                : InteractionHand.MAIN_HAND;
+        if (gearHand == InteractionHand.MAIN_HAND && !ensureSlotOnHotbar(player, slot)) {
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
         Rotation rot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), target.getBoundingBox().getCenter(), ctx.playerRotations());
         baritone.getLookBehavior().updateTarget(rot, true, true);
         if (interactCooldownTicks <= 0) {
-            ctx.playerController().interactEntity(player, target, InteractionHand.MAIN_HAND);
+            ctx.playerController().interactEntity(player, target, gearHand);
             interactCooldownTicks = 6;
         }
         if (phaseTicks > 40) {
@@ -736,15 +783,20 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         } else {
             stallTicks++;
         }
-        // In AUTO_BOAT_ASSIST, if the boat bumps against the far bank (no remaining water ahead toward goal),
-        // dismount promptly instead of waiting 8s for STALL_ABORT_TICKS.
-        if (mode == RideMode.AUTO_BOAT_ASSIST && autoBoatHasEnteredWater
-                && stallTicks >= 12 && goalPosEarly != null) {
-            BlockQuery shoreQuery = VehicleRoutePlanner.fromBlockStateInterface(new BlockStateInterface(ctx));
+        // If a boat reaches the far bank (no remaining water ahead toward a dry goal), dismount
+        // promptly instead of ramming the stone bank for 8 seconds until STALL_ABORT_TICKS!
+        if (snap.kind() == VehicleKind.BOAT && stallTicks >= 12 && goalPosEarly != null
+                && (autoBoatHasEnteredWater || mode == RideMode.TRAVEL)) {
+            BlockQuery shoreQuery = VehicleRoutePlanner.fromBlockStateInterface(currentBsi());
             int remainingWater = VehicleRoutePlanner.measureForwardWaterRun(shoreQuery, vehiclePos, goalPosEarly, 6);
-            if (remainingWater <= 1) {
+            boolean goalDry = ctx.world().getFluidState(goalPosEarly).isEmpty()
+                    && ctx.world().getFluidState(goalPosEarly.below()).isEmpty();
+            if (remainingWater <= 1 && (mode == RideMode.AUTO_BOAT_ASSIST || goalDry)) {
                 VehicleControlOutput.clearInputs(baritone.getInputOverrideHandler());
                 appliedVehicleInputsLastTick = false;
+                if (mode == RideMode.TRAVEL && goalDry && goal != null && !goal.isInGoal(vehiclePos)) {
+                    handoffGoalToGroundOnFinish = true;
+                }
                 transitionPhase(RidePhase.DISMOUNTING);
                 return tickDismounting(player);
             }
@@ -769,7 +821,7 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         if (currentWaypoints.isEmpty() || waypointIndex >= currentWaypoints.size()
                 || (tickCounter - lastRouteTick) >= replanInterval
                 || stallTicks == STALL_REPLAN_TICKS) {
-            BlockQuery query = VehicleRoutePlanner.fromBlockStateInterface(new BlockStateInterface(ctx));
+            BlockQuery query = VehicleRoutePlanner.fromBlockStateInterface(currentBsi());
             RoutePlan plan = VehicleRoutePlanner.planRoute(
                     query, snap, vehiclePos, goalPos, ROUTE_MAX_NODES, Baritone.settings().rideUseCamelDash.value);
             currentWaypoints = plan.waypoints();
@@ -925,6 +977,8 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
 
         Entity boat = placedBoatEntityId >= 0 ? findEntityById(placedBoatEntityId) : findNearestBoatNear(ctx.playerFeet(), 6.0);
         if (boat instanceof AbstractBoat) {
+            sawBoatEntityDuringReclaim = true;
+            reclaimDropWaitTicks = 0;
             VehicleSnapshot snap = VehicleSnapshot.fromEntity(boat, player);
             // Never smash a chest boat containing items — and because Minecraft does NOT sync chest-boat
             // inventory contents to the client until opened, conservatively refuse to break any chest boat
@@ -950,11 +1004,18 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         // Boat entity broken -> collect dropped boat item if nearby
         ItemEntity droppedBoat = findNearbyDroppedBoat(player, 6.0);
         if (droppedBoat != null) {
+            reclaimDropWaitTicks = 0;
             if (player.position().distanceTo(droppedBoat.position()) <= 1.4) {
                 return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
             usedGroundPathing = true;
             return new PathingCommand(new GoalBlock(droppedBoat.blockPosition()), PathingCommandType.REVALIDATE_GOAL_AND_PATH);
+        }
+
+        // Wait up to 15 ticks after breaking the boat for the server ItemEntity spawn packet to arrive
+        if (sawBoatEntityDuringReclaim && reclaimDropWaitTicks < 15) {
+            reclaimDropWaitTicks++;
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
 
         return finishProcess(false);
@@ -997,8 +1058,13 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         this.activeVehicleKind = filter != null ? filter : VehicleKind.UNKNOWN;
         this.targetEntityId = -1;
         this.pendingBoatPlacePos = null;
+        this.failedLaunchSpots.clear();
+        this.launchCalcFailedTicks = 0;
+        this.reclaimDropWaitTicks = 0;
+        this.sawBoatEntityDuringReclaim = false;
         this.pickupBoatAfterDismount = pickupOnEnd;
         this.autoBoatHasEnteredWater = false;
+        this.handoffGoalToGroundOnFinish = false;
         this.currentWaypoints = List.of();
         this.waypointIndex = 0;
         this.phaseTicks = 0;
@@ -1023,15 +1089,24 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         this.lastWasTemporary = true;
     }
 
+    private BlockStateInterface currentBsi() {
+        return (baritone != null && baritone.bsi != null) ? baritone.bsi : new BlockStateInterface(ctx);
+    }
+
     private void transitionPhase(RidePhase next) {
         this.phase = next;
         this.phaseTicks = 0;
         this.stallTicks = 0;
         this.lastProgressPos = null;
+        if (next == RidePhase.RECLAIM_BOAT) {
+            this.reclaimDropWaitTicks = 0;
+            this.sawBoatEntityDuringReclaim = false;
+        }
     }
 
     private PathingCommand finishProcess(boolean suppressAutoBoat) {
         boolean wasTemp = this.mode == RideMode.AUTO_BOAT_ASSIST;
+        Goal handoffGoal = (!wasTemp && this.handoffGoalToGroundOnFinish) ? this.goal : null;
         if (wasTemp || suppressAutoBoat) {
             this.suppressAutoBoatUntilTick = tickCounter + AUTO_BOAT_COOLDOWN_TICKS;
         }
@@ -1042,6 +1117,11 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
             // Immediately cancel any stale pre-water/launch path segment on this final temporary tick
             // so the underlying travel process cleanly resumes from the far shore on the next tick.
             return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+        }
+        if (handoffGoal != null && baritone != null && ctx != null && ctx.player() != null
+                && !handoffGoal.isInGoal(ctx.playerFeet())) {
+            logDirect("Landed on far shore; walking final stretch to goal.");
+            baritone.getCustomGoalProcess().setGoalAndPath(handoffGoal);
         }
         return new PathingCommand(null, PathingCommandType.DEFER);
     }
@@ -1058,8 +1138,13 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
         this.targetEntityId = -1;
         this.placedBoatEntityId = -1;
         this.pendingBoatPlacePos = null;
+        this.failedLaunchSpots.clear();
+        this.launchCalcFailedTicks = 0;
+        this.reclaimDropWaitTicks = 0;
+        this.sawBoatEntityDuringReclaim = false;
         this.pickupBoatAfterDismount = false;
         this.autoBoatHasEnteredWater = false;
+        this.handoffGoalToGroundOnFinish = false;
         this.currentWaypoints = List.of();
         this.waypointIndex = 0;
         this.phaseTicks = 0;
@@ -1186,13 +1271,18 @@ public final class RideProcess extends BaritoneProcessHelper implements IRidePro
             return false;
         }
         int slot = VehicleClassifier.findGearSlot(player, req);
-        if (slot < 0) {
+        if (slot == -1) {
             return false;
         }
-        if (!ensureSlotOnHotbar(player, slot)) {
-            return false;
+        ItemStack stack;
+        if (slot == VehicleClassifier.OFFHAND_SLOT) {
+            stack = player.getOffhandItem();
+        } else {
+            if (!ensureSlotOnHotbar(player, slot)) {
+                return false;
+            }
+            stack = player.getInventory().getItem(slot);
         }
-        ItemStack stack = player.getInventory().getItem(slot);
         if (stack.isDamageableItem() && Baritone.settings().itemSaver.value) {
             int remaining = stack.getMaxDamage() - stack.getDamageValue();
             return remaining > Baritone.settings().itemSaverThreshold.value;

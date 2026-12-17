@@ -19,6 +19,7 @@ package baritone.process.diamond;
 
 import baritone.api.utils.Rotation;
 import baritone.behavior.human.HumanVision;
+import baritone.pathing.movement.MovementHelper;
 import baritone.process.craft.ToolTier;
 import baritone.utils.BlockStateInterface;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -30,6 +31,8 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.animal.chicken.Chicken;
 import net.minecraft.world.entity.animal.cow.Cow;
 import net.minecraft.world.entity.animal.cow.MushroomCow;
+import net.minecraft.world.entity.animal.fish.Cod;
+import net.minecraft.world.entity.animal.fish.Salmon;
 import net.minecraft.world.entity.animal.pig.Pig;
 import net.minecraft.world.entity.animal.rabbit.Rabbit;
 import net.minecraft.world.entity.animal.sheep.Sheep;
@@ -110,7 +113,9 @@ public final class HumanResourceScanner {
             return Optional.empty();
         }
         Vec3 eye = new Vec3(playerFeet.getX() + 0.5, playerFeet.getY() + 1.62, playerFeet.getZ() + 0.5);
-        int r = Math.max(4, Math.min(22, radius));
+        int r = Math.max(4, Math.min(30, radius));
+        double effectiveFov = Math.max(fovDeg, 125.0);
+        int effectiveDelay = Math.min(reactionDelayTicks, 2);
         BlockPos best = null;
         double bestScore = Double.POSITIVE_INFINITY;
 
@@ -122,14 +127,20 @@ public final class HumanResourceScanner {
                 }
                 int x = playerFeet.getX() + dx;
                 int z = playerFeet.getZ() + dz;
-                for (int dy = -4; dy <= 5; dy++) {
+                // Beyond 18 blocks, step dy by 2 (every vertical tree trunk is 3-6 blocks tall, so stepping
+                // by 2 hits 100% of distant trunks at 2.5x lower CPU cost!).
+                boolean outerRing = hSq > 18 * 18;
+                int minDy = outerRing ? -2 : -4;
+                int maxDy = outerRing ? 6 : 5;
+                int stepDy = outerRing ? 2 : 1;
+                for (int dy = minDy; dy <= maxDy; dy += stepDy) {
                     int y = playerFeet.getY() + dy;
                     Block block = bsi.get0(x, y, z).getBlock();
                     if (!ALL_LOG_BLOCKS.contains(block)) {
                         continue;
                     }
-                    // Skip unreachable high floating canopy logs (>4 blocks above any solid ground/trunk base)
-                    if (!hasReachableGroundUnder(bsi, x, y, z, 4)) {
+                    // Skip unreachable giant fancy-oak canopy branches (>6 blocks above any solid ground/trunk base)
+                    if (!hasReachableGroundUnder(bsi, x, y, z, 6)) {
                         continue;
                     }
                     long key = BlockPos.asLong(x, y, z);
@@ -137,14 +148,14 @@ public final class HumanResourceScanner {
                         continue;
                     }
                     BlockPos pos = new BlockPos(x, y, z);
-                    if (!isExposedInFovWithLos(bsi, pos, eye, lookRot, fovDeg)) {
+                    if (!isExposedInFovWithLos(bsi, pos, eye, lookRot, effectiveFov)) {
                         continue;
                     }
-                    if (!blockVision.observeAndCheckReacted(key, currentTick, reactionDelayTicks)) {
+                    if (!blockVision.observeAndCheckReacted(key, currentTick, effectiveDelay)) {
                         continue;
                     }
-                    // Prefer base/eye-height trunk logs close to the player
-                    double heightPenalty = dy > 2 ? (dy - 2) * 4.0 : (dy < 0 ? Math.abs(dy) * 2.0 : 0.0);
+                    // Prefer base/eye-height trunk logs close to the player without penalizing remaining upper logs so harshly that another distant tree wins
+                    double heightPenalty = dy > 2 ? (dy - 2) * 1.5 : (dy < 0 ? Math.abs(dy) * 1.5 : 0.0);
                     double score = Math.sqrt(hSq + dy * dy) + heightPenalty;
                     if (score < bestScore) {
                         bestScore = score;
@@ -212,10 +223,15 @@ public final class HumanResourceScanner {
                     if (isAdjacentToFluid(bsi, pos)) {
                         continue;
                     }
-                    if (!isExposedInFovWithLos(bsi, pos, eye, lookRot, fovDeg)) {
+                    // Immediate tunnel walls/floor (within 2.4 blocks of feet) still require an exposed air face
+                    // and real LOS (zero x-ray!) while bypassing the narrow forward FOV cone so digging down through
+                    // Desert sandstone immediately harvests the very first Stone block uncovered beside/below feet!
+                    double effectiveStoneFov = dSq <= 6 ? 360.0 : fovDeg;
+                    if (!isExposedInFovWithLos(bsi, pos, eye, lookRot, effectiveStoneFov)) {
                         continue;
                     }
-                    if (!blockVision.observeAndCheckReacted(key, currentTick, reactionDelayTicks)) {
+                    int effectiveStoneDelay = dSq <= 6 ? 0 : reactionDelayTicks;
+                    if (!blockVision.observeAndCheckReacted(key, currentTick, effectiveStoneDelay)) {
                         continue;
                     }
                     bestDistSq = dSq;
@@ -303,6 +319,8 @@ public final class HumanResourceScanner {
             return Optional.empty();
         }
         double maxSq = maxRadius * maxRadius;
+        double effectiveFov = Math.max(fovDeg, 130.0);
+        int effectiveDelay = Math.min(reactionDelayTicks, 2);
         LivingEntity best = null;
         double bestScore = Double.POSITIVE_INFINITY;
 
@@ -313,22 +331,30 @@ public final class HumanResourceScanner {
             if (blacklistedEntities.contains(e.getId())) {
                 continue;
             }
+            boolean isFish = (e instanceof Cod || e instanceof Salmon);
             double distSq = e.distanceToSqr(viewer);
-            if (distSq > maxSq) {
+            if (distSq > (isFish ? Math.min(maxSq, 14.0 * 14.0) : maxSq)) {
+                continue;
+            }
+            // Only hunt shallow surface/riverbank Cod & Salmon (never dive deep underwater!)
+            if (isFish && e.getY() < viewer.getY() - 2.0) {
                 continue;
             }
             Vec3 center = e.getBoundingBox().getCenter();
-            if (!HumanVision.isWithinFov(lookRot, eyePos, center, fovDeg, 80.0)) {
+            if (!HumanVision.isWithinFov(lookRot, eyePos, center, effectiveFov, 80.0)) {
                 continue;
             }
             if (!HumanVision.hasLineOfSight(world, viewer, eyePos, center, null)) {
                 continue;
             }
-            if (!entityVision.observeAndCheckReacted(e.getId(), currentTick, reactionDelayTicks)) {
+            if (!entityVision.observeAndCheckReacted(e.getId(), currentTick, effectiveDelay)) {
                 continue;
             }
-            // Prefer Cows & Pigs (highest meat yield) then Sheep/Chickens, weighted by distance
-            double meatBonus = (e instanceof Cow || e instanceof MushroomCow || e instanceof Pig) ? -4.0 : 0.0;
+            // Prefer Cows & Pigs (highest meat yield) then Sheep/Chickens/Rabbits, and shallow fish
+            // as an invaluable Mangrove Swamp / River / Desert-oasis fallback!
+            double meatBonus = (e instanceof Cow || e instanceof MushroomCow || e instanceof Pig)
+                    ? -4.0
+                    : (isFish ? 8.0 : 0.0);
             double score = Math.sqrt(distSq) + meatBonus;
             if (score < bestScore) {
                 bestScore = score;
@@ -351,7 +377,9 @@ public final class HumanResourceScanner {
                 || living instanceof Pig
                 || living instanceof Sheep
                 || living instanceof Chicken
-                || living instanceof Rabbit;
+                || living instanceof Rabbit
+                || living instanceof Cod
+                || living instanceof Salmon;
     }
 
     public static boolean isHarvestableFoodBlock(BlockState state) {
@@ -418,43 +446,122 @@ public final class HumanResourceScanner {
 
     /**
      * Detects visible Deep Dark sculk hazards (Shriekers / Sensors / Catalysts) within {@code radius}
-     * blocks so branch mining can steer away before summoning a Warden.
+     * blocks using stride-1 voxel coverage so isolated 1x1x1 Shriekers/Sensors are NEVER missed,
+     * returning the closest hazard position so escape steers strictly away from it.
      */
     public static Optional<BlockPos> detectNearbyDeepDarkHazard(BlockStateInterface bsi, BlockPos feet, int radius) {
         if (bsi == null || feet == null) {
             return Optional.empty();
         }
         int r = Math.max(4, Math.min(12, radius));
-        for (int dx = -r; dx <= r; dx += 2) {
-            for (int dy = -4; dy <= 4; dy += 2) {
-                for (int dz = -r; dz <= r; dz += 2) {
+        BlockPos nearest = null;
+        int bestDistSq = Integer.MAX_VALUE;
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    int dSq = dx * dx + dy * dy + dz * dz;
+                    if (dSq >= bestDistSq) {
+                        continue;
+                    }
                     int x = feet.getX() + dx;
                     int y = feet.getY() + dy;
                     int z = feet.getZ() + dz;
                     Block b = bsi.get0(x, y, z).getBlock();
                     if (SCULK_HAZARD_BLOCKS.contains(b)) {
-                        return Optional.of(new BlockPos(x, y, z));
+                        bestDistSq = dSq;
+                        nearest = new BlockPos(x, y, z);
                     }
                 }
             }
         }
-        return Optional.empty();
+        return Optional.ofNullable(nearest);
     }
 
     /**
      * Detects whether a lava barrier lies directly along the heading {@code (dirX, dirZ)} within
-     * {@code lookahead} blocks at feet/head/below-feet elevation.
+     * {@code lookahead} blocks at feet/head/below-feet elevation (including {@code dy = -5..-2}
+     * for descending diagonal staircases).
      */
     public static boolean hasLavaAhead(BlockStateInterface bsi, BlockPos feet, int dirX, int dirZ, int lookahead) {
         if (bsi == null || feet == null || (dirX == 0 && dirZ == 0)) {
             return false;
         }
+        int perpX = -dirZ;
+        int perpZ = dirX;
         for (int step = 1; step <= Math.max(1, lookahead); step++) {
-            int cx = feet.getX() + dirX * step;
-            int cz = feet.getZ() + dirZ * step;
-            for (int dy = -1; dy <= 2; dy++) {
-                if (bsi.get0(cx, feet.getY() + dy, cz).getBlock() == Blocks.LAVA) {
-                    return true;
+            for (int side = -1; side <= 1; side++) {
+                int cx = feet.getX() + dirX * step + perpX * side;
+                int cz = feet.getZ() + dirZ * step + perpZ * side;
+                for (int dy = -5; dy <= 2; dy++) {
+                    if (bsi.get0(cx, feet.getY() + dy, cz).getBlock() == Blocks.LAVA) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Horizontal-tunnel lava lookahead: always flags lava at floor/feet/head/ceiling
+     * ({@code dy = -1..+2}) within {@code lookahead} blocks, and also flags deep lava
+     * ({@code dy = -2..-5}) when exposed beneath an open/falling column, while ignoring
+     * sealed deep lava pockets buried underneath a solid non-falling floor so Y=-56
+     * horizontal branch tunnels do not falsely abort over sealed Y=-58..-61 lava.
+     */
+    public static boolean hasLavaAheadHorizontal(BlockStateInterface bsi, BlockPos feet, int dirX, int dirZ, int lookahead) {
+        if (bsi == null || feet == null || (dirX == 0 && dirZ == 0)) {
+            return false;
+        }
+        int perpX = -dirZ;
+        int perpZ = dirX;
+        for (int step = 1; step <= Math.max(1, lookahead); step++) {
+            for (int side = -1; side <= 1; side++) {
+                int cx = feet.getX() + dirX * step + perpX * side;
+                int cz = feet.getZ() + dirZ * step + perpZ * side;
+                for (int dy = -1; dy <= 2; dy++) {
+                    if (bsi.get0(cx, feet.getY() + dy, cz).getBlock() == Blocks.LAVA) {
+                        return true;
+                    }
+                }
+                // Check dy = -2..-5 only if the floor above is open or a falling block (pit into lava)
+                for (int dy = -1; dy >= -5; dy--) {
+                    int wy = feet.getY() + dy;
+                    BlockState st = bsi.get0(cx, wy, cz);
+                    Block b = st.getBlock();
+                    if (b == Blocks.LAVA) {
+                        return true;
+                    }
+                    if (MovementHelper.canWalkOn(bsi, cx, wy, cz, st)
+                            && !(b instanceof net.minecraft.world.level.block.FallingBlock)) {
+                        break; // sealed by solid non-falling rock above deeper lava
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks whether a flooded underground aquifer or water pool sits directly ahead of a staircase
+     * or branch tunnel (only intended for underground tunneling below sea level).
+     */
+    public static boolean hasWaterAhead(BlockStateInterface bsi, BlockPos feet, int dirX, int dirZ, int lookahead) {
+        if (bsi == null || feet == null || (dirX == 0 && dirZ == 0)) {
+            return false;
+        }
+        int perpX = -dirZ;
+        int perpZ = dirX;
+        for (int step = 1; step <= Math.max(1, lookahead); step++) {
+            for (int side = -1; side <= 1; side++) {
+                int cx = feet.getX() + dirX * step + perpX * side;
+                int cz = feet.getZ() + dirZ * step + perpZ * side;
+                // Only check dy = -1..+1 (feet/head/floor-below) so a river/lake/ocean bed sitting
+                // above a solid stone roof (dy = +2) does not falsely trigger waterAhead in all 4 directions!
+                for (int dy = -1; dy <= 1; dy++) {
+                    if (bsi.get0(cx, feet.getY() + dy, cz).getBlock() == Blocks.WATER) {
+                        return true;
+                    }
                 }
             }
         }

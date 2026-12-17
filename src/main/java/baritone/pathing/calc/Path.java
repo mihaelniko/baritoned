@@ -59,8 +59,10 @@ class Path extends PathBase {
      * path.get(path.size()-1) equals end
      */
     private final List<BetterBlockPos> path;
+    private final List<BetterBlockPos> unmodifiablePath;
 
     private final List<Movement> movements;
+    private final List<IMovement> unmodifiableMovements;
 
     private final double[] nodeCosts;
 
@@ -205,9 +207,11 @@ class Path extends PathBase {
         this.start = start;
         this.end = end;
         this.path = positions;
+        this.unmodifiablePath = Collections.unmodifiableList(positions);
         this.nodeCosts = nodeCosts;
         this.moveOrds = moveOrds;
         this.movements = new ArrayList<>(Math.max(0, positions.size() - 1));
+        this.unmodifiableMovements = Collections.unmodifiableList(this.movements);
         this.numNodes = numNodes;
         this.goal = goal;
         this.context = context;
@@ -237,7 +241,9 @@ class Path extends PathBase {
                 if (direct != null && direct.getDest().equals(dest)) {
                     double calcCost = direct.calculateCost(context);
                     if (calcCost < ActionCosts.COST_INF) {
-                        direct.override(Math.min(calcCost, cost));
+                        // Store the unfavored calculation-time cost so PathExecutor's maxCostIncrease check
+                        // compares apples to apples instead of self-cancelling favored (0.5x) segments.
+                        direct.override(calcCost);
                         move = direct;
                     }
                 }
@@ -265,10 +271,9 @@ class Path extends PathBase {
                 if (calcCost >= ActionCosts.COST_INF) {
                     continue;
                 }
-                // have to calculate the cost at calculation time so we can accurately judge whether a cost increase happened between cached calculation and real execution
-                // however, taking into account possible favoring that could skew the node cost, we really want the stricter limit of the two
-                // so we take the minimum of the path node cost difference, and the calculated cost
-                move.override(Math.min(calcCost, cost));
+                // Store the unfavored cost at calculation time so PathExecutor can accurately judge
+                // real world cost increases without false positives from Favoring multipliers.
+                move.override(calcCost);
                 return move;
             }
         }
@@ -304,12 +309,12 @@ class Path extends PathBase {
             // edge case note: this is called during verification
             throw new IllegalStateException("Path not yet verified");
         }
-        return Collections.unmodifiableList(movements);
+        return unmodifiableMovements;
     }
 
     @Override
     public List<BetterBlockPos> positions() {
-        return Collections.unmodifiableList(path);
+        return unmodifiablePath;
     }
 
     @Override

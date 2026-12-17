@@ -783,56 +783,140 @@ public final class RecipePlanner {
         }
         long requiredTicks = (long) state.totalSmeltItems * FuelCatalog.TICKS_PER_SMELTED_ITEM;
 
-        // 1a. Try non-convertible-log fuel already remaining in virtual inventory (coal, charcoal, planks, sticks, etc.)
-        //     so we don't wastefully burn 4 whole raw logs (4x300=1200) when 1 log -> 4 planks gives the same 1200 ticks!
+        // 1a. Check if non-convertible-log inventory already has a SINGLE-SLOT fuel stack covering the batch
+        //     (Minecraft furnaces only have 1 fuel slot — mixed scraps like 2 planks + 2 sticks + 2 saplings
+        //     cannot load together and would otherwise cause FurnaceManager to burn whole raw logs at 4x waste!).
         Map<Item, Integer> nonLogInv = new LinkedHashMap<>();
+        boolean hasConvertibleLogs = false;
         for (Map.Entry<Item, Integer> e : state.inv.entrySet()) {
-            if (e.getValue() > 0 && findPlankRecipeFromLog(e.getKey()) == null) {
+            if (e.getValue() <= 0) {
+                continue;
+            }
+            if (findPlankRecipeFromLog(e.getKey()) == null) {
                 nonLogInv.put(e.getKey(), e.getValue());
+            } else {
+                hasConvertibleLogs = true;
             }
         }
-        Map<Item, Integer> invFuel = FuelCatalog.selectMinimalFuelForTicks(nonLogInv, requiredTicks);
-        if (!invFuel.isEmpty()) {
-            deductMap(state.inv, invFuel);
-            return FuelResolution.ok(invFuel);
+        // When splitting items across >= 2 carried/nearby furnaces:
+        // 1. Add a 1-plank rounding margin on (3k+1) items (e.g. 4 = 2+2 -> 4 planks vs 3).
+        // 2. If only 1 single Coal/Charcoal is in nonLogInv (fuelable in only 1 furnace!) and
+        //    convertible logs are available for a batch >= 4, convert logs to planks so BOTH
+        //    furnaces run in parallel (2x faster smelting)!
+        int carriedFurnaces = state.inv.getOrDefault(Items.FURNACE, 0)
+                + state.inv.getOrDefault(Items.BLAST_FURNACE, 0)
+                + state.inv.getOrDefault(Items.SMOKER, 0);
+        boolean twoFurnaceAvail = carriedFurnaces >= 2
+                || (ctx != null && ctx.nearbyWorkstations != null && ctx.nearbyWorkstations.contains(WorkstationKind.FURNACE));
+        int nonLogFuelUnits = 0;
+        for (Map.Entry<Item, Integer> fe : nonLogInv.entrySet()) {
+            if (FuelCatalog.isAutoSelectableFuel(fe.getKey()) && fe.getValue() != null) {
+                nonLogFuelUnits += fe.getValue();
+            }
+        }
+        boolean singleCoalBottleneck = twoFurnaceAvail && state.totalSmeltItems >= 4
+                && hasConvertibleLogs && nonLogFuelUnits < 2;
+        long singleSlotTargetTicks = (twoFurnaceAvail && state.totalSmeltItems >= 4
+                && (state.totalSmeltItems % 3 == 1) && hasConvertibleLogs)
+                ? requiredTicks + 300L
+                : requiredTicks;
+        if (!singleCoalBottleneck && FuelCatalog.hasSingleSlotFuelCovering(nonLogInv, singleSlotTargetTicks)) {
+            Map<Item, Integer> invFuel = FuelCatalog.selectSingleSlotFuelForTicks(nonLogInv, requiredTicks, null);
+            if (!invFuel.isEmpty()) {
+                deductMap(state.inv, invFuel);
+                return FuelResolution.ok(invFuel);
+            }
         }
 
-        // 1b. Convert the minimum number of remaining burnable logs in virtual inventory into planks
-        //     (1 log = 300 ticks -> 4 planks = 1200 ticks = 4x fuel efficiency, and planks are never smeltable inputs!)
-        long nonLogTicks = FuelCatalog.totalAvailableBurnTicks(nonLogInv);
-        if (nonLogTicks < requiredTicks) {
-            for (Map.Entry<Item, Integer> e : new ArrayList<>(state.inv.entrySet())) {
-                if (e.getValue() <= 0) {
+        // 1b. Convert the minimum number of remaining burnable logs of ONE log type into planks so
+        //     FurnaceManager gets a clean single plank stack covering the batch at 4x fuel efficiency
+        //     (1 log = 300 ticks -> 4 planks = 1200 ticks, and planks are never smeltable inputs!).
+        if (hasConvertibleLogs) {
+            Item bestLog = null;
+            RecipeEntry bestPlankRecipe = null;
+            long bestPotentialTicks = -1L;
+            for (Map.Entry<Item, Integer> e : state.inv.entrySet()) {
+                int logs = e.getValue() != null ? e.getValue() : 0;
+                if (logs <= 0) {
                     continue;
                 }
                 RecipeEntry plankRecipe = findPlankRecipeFromLog(e.getKey());
-                if (plankRecipe != null && FuelCatalog.isAutoSelectableFuel(plankRecipe.output())) {
-                    int logs = e.getValue();
-                    int plankTicksPerLog = plankRecipe.outputCount() * FuelCatalog.burnTicks(plankRecipe.output());
-                    if (plankTicksPerLog > FuelCatalog.burnTicks(e.getKey())) {
-                        int neededLogs = (int) Math.min(logs, (requiredTicks - nonLogTicks + plankTicksPerLog - 1) / plankTicksPerLog);
-                        if (neededLogs > 0) {
-                            state.takeFromInventory(e.getKey(), neededLogs);
-                            int craftedPlanks = neededLogs * plankRecipe.outputCount();
-                            state.addInventory(plankRecipe.output(), craftedPlanks);
-                            nonLogInv.merge(plankRecipe.output(), craftedPlanks, Integer::sum);
-                            state.steps.add(0, CraftStep.recipe(plankRecipe, neededLogs));
-                            nonLogTicks = FuelCatalog.totalAvailableBurnTicks(nonLogInv);
-                            if (nonLogTicks >= requiredTicks) {
-                                break;
+                if (plankRecipe == null || !FuelCatalog.isAutoSelectableFuel(plankRecipe.output())) {
+                    continue;
+                }
+                int plankTicks = FuelCatalog.burnTicks(plankRecipe.output());
+                int plankTicksPerLog = plankRecipe.outputCount() * plankTicks;
+                if (plankTicksPerLog <= FuelCatalog.burnTicks(e.getKey())) {
+                    continue;
+                }
+                int existingPlanks = nonLogInv.getOrDefault(plankRecipe.output(), 0);
+                long potentialTicks = (long) Math.min(64, existingPlanks + logs * plankRecipe.outputCount()) * plankTicks;
+                if (potentialTicks > bestPotentialTicks) {
+                    bestPotentialTicks = potentialTicks;
+                    bestLog = e.getKey();
+                    bestPlankRecipe = plankRecipe;
+                }
+            }
+            if (bestLog != null && bestPlankRecipe != null) {
+                int logsAvail = state.inv.getOrDefault(bestLog, 0);
+                int plankTicks = FuelCatalog.burnTicks(bestPlankRecipe.output());
+                int plankTicksPerLog = bestPlankRecipe.outputCount() * plankTicks;
+                long existingPlankTicks = (long) nonLogInv.getOrDefault(bestPlankRecipe.output(), 0) * plankTicks;
+                long neededExtraTicks = Math.max(0L, singleSlotTargetTicks - existingPlankTicks);
+                int neededLogs = (int) Math.min(logsAvail, (neededExtraTicks + plankTicksPerLog - 1L) / plankTicksPerLog);
+                if (neededLogs > 0) {
+                    state.takeFromInventory(bestLog, neededLogs);
+                    int craftedPlanks = neededLogs * bestPlankRecipe.outputCount();
+                    state.addInventory(bestPlankRecipe.output(), craftedPlanks);
+                    nonLogInv.merge(bestPlankRecipe.output(), craftedPlanks, Integer::sum);
+                    state.steps.add(0, CraftStep.recipe(bestPlankRecipe, neededLogs));
+                }
+            }
+            if (FuelCatalog.hasSingleSlotFuelCovering(nonLogInv, requiredTicks)) {
+                Map<Item, Integer> afterPlanks = FuelCatalog.selectSingleSlotFuelForTicks(nonLogInv, requiredTicks, null);
+                if (!afterPlanks.isEmpty()) {
+                    deductMap(state.inv, afterPlanks);
+                    return FuelResolution.ok(afterPlanks);
+                }
+            }
+            // Also convert any remaining log types if a single log type wasn't enough on its own
+            long nonLogTicks = FuelCatalog.totalAvailableBurnTicks(nonLogInv);
+            if (nonLogTicks < requiredTicks) {
+                for (Map.Entry<Item, Integer> e : new ArrayList<>(state.inv.entrySet())) {
+                    if (e.getValue() <= 0) {
+                        continue;
+                    }
+                    RecipeEntry plankRecipe = findPlankRecipeFromLog(e.getKey());
+                    if (plankRecipe != null && FuelCatalog.isAutoSelectableFuel(plankRecipe.output())) {
+                        int logs = e.getValue();
+                        int plankTicksPerLog = plankRecipe.outputCount() * FuelCatalog.burnTicks(plankRecipe.output());
+                        if (plankTicksPerLog > FuelCatalog.burnTicks(e.getKey())) {
+                            int neededLogs = (int) Math.min(logs, (requiredTicks - nonLogTicks + plankTicksPerLog - 1) / plankTicksPerLog);
+                            if (neededLogs > 0) {
+                                state.takeFromInventory(e.getKey(), neededLogs);
+                                int craftedPlanks = neededLogs * plankRecipe.outputCount();
+                                state.addInventory(plankRecipe.output(), craftedPlanks);
+                                nonLogInv.merge(plankRecipe.output(), craftedPlanks, Integer::sum);
+                                state.steps.add(0, CraftStep.recipe(plankRecipe, neededLogs));
+                                nonLogTicks = FuelCatalog.totalAvailableBurnTicks(nonLogInv);
+                                if (nonLogTicks >= requiredTicks) {
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
-            Map<Item, Integer> afterPlanks = FuelCatalog.selectMinimalFuelForTicks(nonLogInv, requiredTicks);
-            if (!afterPlanks.isEmpty()) {
-                deductMap(state.inv, afterPlanks);
-                return FuelResolution.ok(afterPlanks);
-            }
         }
 
-        // 1c. Fallback: try full remaining inventory (including any logs/wood that couldn't be converted)
+        // 1c. Fallback: multi-fuel non-log combination (e.g. planks + sticks when no logs remain)
+        Map<Item, Integer> multiNonLogFuel = FuelCatalog.selectMinimalFuelForTicks(nonLogInv, requiredTicks);
+        if (!multiNonLogFuel.isEmpty()) {
+            deductMap(state.inv, multiNonLogFuel);
+            return FuelResolution.ok(multiNonLogFuel);
+        }
+
+        // 1d. Last-resort inventory fallback (including any unconvertible logs/wood)
         Map<Item, Integer> fullInvFuel = FuelCatalog.selectMinimalFuelForTicks(state.inv, requiredTicks);
         if (!fullInvFuel.isEmpty()) {
             deductMap(state.inv, fullInvFuel);

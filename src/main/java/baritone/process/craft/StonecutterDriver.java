@@ -236,12 +236,15 @@ public final class StonecutterDriver {
             IngredientSpec inputSpec,
             int delay
     ) {
+        if (phaseTicks > 40) {
+            return Status.FAILED;
+        }
         if (!menu.getCarried().isEmpty()) {
-            int empty = WorkstationSession.findEmptyPlayerSlotInMenu(menu);
-            if (empty < 0) {
+            int returnSlot = findReturnSlotForStack(menu, menu.getCarried());
+            if (returnSlot < 0) {
                 return Status.FAILED;
             }
-            controller.windowClick(menu.containerId, empty, 0, ContainerInput.PICKUP, ctx.player());
+            controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
             clickCooldown = delay;
             return Status.IN_PROGRESS;
         }
@@ -291,13 +294,16 @@ public final class StonecutterDriver {
                 clickCooldown = delay;
                 return Status.IN_PROGRESS;
             }
-            int returnSlot = WorkstationSession.findEmptyPlayerSlotInMenu(menu);
+            int returnSlot = findReturnSlotForStack(menu, carried);
             if (returnSlot < 0) {
                 return Status.FAILED;
             }
             controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
             clickCooldown = delay;
             return Status.IN_PROGRESS;
+        }
+        if (phaseTicks > 80) {
+            return Status.FAILED;
         }
 
         if (need <= 0) {
@@ -426,13 +432,17 @@ public final class StonecutterDriver {
             StonecutterMenu menu,
             int delay
     ) {
+        if (phaseTicks > 40) {
+            return Status.FAILED;
+        }
         if (!menu.getCarried().isEmpty()) {
-            int empty = WorkstationSession.findEmptyPlayerSlotInMenu(menu);
-            if (empty >= 0) {
-                controller.windowClick(menu.containerId, empty, 0, ContainerInput.PICKUP, ctx.player());
-                clickCooldown = delay;
-                return Status.IN_PROGRESS;
+            int returnSlot = findReturnSlotForStack(menu, menu.getCarried());
+            if (returnSlot < 0) {
+                return Status.FAILED;
             }
+            controller.windowClick(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, ctx.player());
+            clickCooldown = delay;
+            return Status.IN_PROGRESS;
         }
         if (!menu.getSlot(INPUT_SLOT).getItem().isEmpty()) {
             controller.windowClick(menu.containerId, INPUT_SLOT, 0, ContainerInput.QUICK_MOVE, ctx.player());
@@ -440,6 +450,18 @@ public final class StonecutterDriver {
             return Status.IN_PROGRESS;
         }
         return Status.DONE;
+    }
+
+    private static int findReturnSlotForStack(StonecutterMenu menu, ItemStack stack) {
+        int end = Math.min(PLAYER_INV_END, menu.slots.size());
+        for (int i = PLAYER_INV_START; i < end; i++) {
+            ItemStack existing = menu.getSlot(i).getItem();
+            if (!existing.isEmpty() && ItemStack.isSameItemSameComponents(existing, stack)
+                    && existing.getCount() < existing.getMaxStackSize()) {
+                return i;
+            }
+        }
+        return WorkstationSession.findEmptyPlayerSlotInMenu(menu);
     }
 
     private static int findMatchingInputSlot(StonecutterMenu menu, IngredientSpec spec, Item requiredSame) {

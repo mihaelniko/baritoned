@@ -33,6 +33,74 @@ import java.util.stream.Stream;
 
 public class HumanCommand extends Command {
 
+    private static final class PreHumanSnapshot {
+        final boolean freeLook;
+        final boolean blockFreeLook;
+        final boolean slewRateAiming;
+        final double slewMaxYaw;
+        final double slewMaxPitch;
+        final double slewMaxAccel;
+        final boolean smoothLook;
+        final boolean avoidance;
+        final double turnPenalty;
+        final double randomLooking;
+        final double randomLooking113;
+        final int reactionDelay;
+        final float retreatHealth;
+        final int eatHunger;
+        final int torchLight;
+        final boolean idleGlances;
+        final boolean autoRetreat;
+        final boolean autoEat;
+        final boolean autoTorch;
+
+        PreHumanSnapshot(Settings s) {
+            this.freeLook = s.freeLook.value;
+            this.blockFreeLook = s.blockFreeLook.value;
+            this.slewRateAiming = s.slewRateAiming.value;
+            this.slewMaxYaw = s.slewMaxYawDegPerTick.value;
+            this.slewMaxPitch = s.slewMaxPitchDegPerTick.value;
+            this.slewMaxAccel = s.slewMaxAccelDegPerTickSq.value;
+            this.smoothLook = s.smoothLook.value;
+            this.avoidance = s.avoidance.value;
+            this.turnPenalty = s.turnPenalty.value;
+            this.randomLooking = s.randomLooking.value;
+            this.randomLooking113 = s.randomLooking113.value;
+            this.reactionDelay = s.humanReactionDelayTicks.value;
+            this.retreatHealth = s.humanRetreatHealthThreshold.value;
+            this.eatHunger = s.humanEatHungerThreshold.value;
+            this.torchLight = s.humanTorchLightThreshold.value;
+            this.idleGlances = s.humanIdleGlances.value;
+            this.autoRetreat = s.humanAutoRetreat.value;
+            this.autoEat = s.humanAutoEat.value;
+            this.autoTorch = s.humanAutoTorch.value;
+        }
+
+        void restore(Settings s) {
+            s.freeLook.value = freeLook;
+            s.blockFreeLook.value = blockFreeLook;
+            s.slewRateAiming.value = slewRateAiming;
+            s.slewMaxYawDegPerTick.value = slewMaxYaw;
+            s.slewMaxPitchDegPerTick.value = slewMaxPitch;
+            s.slewMaxAccelDegPerTickSq.value = slewMaxAccel;
+            s.smoothLook.value = smoothLook;
+            s.avoidance.value = avoidance;
+            s.turnPenalty.value = turnPenalty;
+            s.randomLooking.value = randomLooking;
+            s.randomLooking113.value = randomLooking113;
+            s.humanReactionDelayTicks.value = reactionDelay;
+            s.humanRetreatHealthThreshold.value = retreatHealth;
+            s.humanEatHungerThreshold.value = eatHunger;
+            s.humanTorchLightThreshold.value = torchLight;
+            s.humanIdleGlances.value = idleGlances;
+            s.humanAutoRetreat.value = autoRetreat;
+            s.humanAutoEat.value = autoEat;
+            s.humanAutoTorch.value = autoTorch;
+        }
+    }
+
+    private static PreHumanSnapshot preHumanSnapshot;
+
     public HumanCommand(IBaritone baritone) {
         super(baritone, "human");
     }
@@ -41,11 +109,13 @@ public class HumanCommand extends Command {
     public void execute(String label, IArgConsumer args) throws CommandException {
         Settings s = Baritone.settings();
         if (!args.hasAny()) {
-            s.humanMode.value = !s.humanMode.value;
-            if (s.humanMode.value) {
+            if (!s.humanMode.value) {
                 applyPreset(s, "casual");
+                logDirect("Human mode ENABLED");
+            } else {
+                disableHumanMode(s);
+                logDirect("Human mode DISABLED");
             }
-            logDirect("Human mode " + (s.humanMode.value ? "ENABLED" : "DISABLED"));
             return;
         }
         String action = args.getString().toLowerCase(Locale.US);
@@ -59,7 +129,7 @@ public class HumanCommand extends Command {
             case "off":
             case "disable":
                 args.requireMax(0);
-                s.humanMode.value = false;
+                disableHumanMode(s);
                 logDirect("Human mode DISABLED");
                 break;
             case "status":
@@ -89,7 +159,18 @@ public class HumanCommand extends Command {
         }
     }
 
+    public static void disableHumanMode(Settings s) {
+        s.humanMode.value = false;
+        if (preHumanSnapshot != null) {
+            preHumanSnapshot.restore(s);
+            preHumanSnapshot = null;
+        }
+    }
+
     public static boolean applyPreset(Settings s, String preset) {
+        if (!s.humanMode.value && preHumanSnapshot == null) {
+            preHumanSnapshot = new PreHumanSnapshot(s);
+        }
         switch (preset) {
             case "stealth":
                 s.humanMode.value = true;
@@ -99,7 +180,9 @@ public class HumanCommand extends Command {
                 s.slewMaxYawDegPerTick.value = 18.0;
                 s.slewMaxPitchDegPerTick.value = 14.0;
                 s.slewMaxAccelDegPerTickSq.value = 10.0;
-                s.smoothLook.value = true;
+                s.smoothLook.value = false;
+                s.randomLooking.value = 0.0;
+                s.randomLooking113.value = 0.0;
                 s.avoidance.value = true;
                 s.turnPenalty.value = 0.5;
                 s.humanReactionDelayTicks.value = 7;
@@ -116,7 +199,9 @@ public class HumanCommand extends Command {
                 s.slewMaxYawDegPerTick.value = 28.0;
                 s.slewMaxPitchDegPerTick.value = 20.0;
                 s.slewMaxAccelDegPerTickSq.value = 15.0;
-                s.smoothLook.value = true;
+                s.smoothLook.value = false;
+                s.randomLooking.value = 0.0;
+                s.randomLooking113.value = 0.0;
                 s.avoidance.value = true;
                 s.turnPenalty.value = 0.35;
                 s.humanReactionDelayTicks.value = 5;
@@ -133,7 +218,9 @@ public class HumanCommand extends Command {
                 s.slewMaxYawDegPerTick.value = 22.0;
                 s.slewMaxPitchDegPerTick.value = 16.0;
                 s.slewMaxAccelDegPerTickSq.value = 12.0;
-                s.smoothLook.value = true;
+                s.smoothLook.value = false;
+                s.randomLooking.value = 0.0;
+                s.randomLooking113.value = 0.0;
                 s.avoidance.value = true;
                 s.turnPenalty.value = 0.4;
                 s.humanReactionDelayTicks.value = 4;

@@ -236,10 +236,13 @@ public final class SchematicSectionTracker {
             if (evaluatedThisTick >= limit) {
                 break;
             }
+            // Remove from dirty BEFORE scanning so concurrent block changes during scanSection stay dirty
+            synchronized (this) {
+                dirtySections.remove(sc.key);
+            }
             SectionEntry entry = scanSection(sc, bsi, schematic, approxPlaceable, validator, observedCompleted);
             synchronized (this) {
                 sections.put(sc.key, entry);
-                dirtySections.remove(sc.key);
             }
             evaluatedThisTick++;
         }

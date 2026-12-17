@@ -137,8 +137,8 @@ public class MovementSwim extends Movement {
                     return COST_INF;
                 }
             }
-        } else if (dy == 1) {
-            // Surfacing out of water vertically or climbing out onto an adjacent shore ledge
+        } else if (dy == 1 && (dx != 0 || dz != 0)) {
+            // Surfacing out of water onto an adjacent solid shore ledge (never emit phantom floating air node directly over open water!)
             if ((fDest & AVOID_WALKING_INTO_MASK) != 0) {
                 return COST_INF;
             }
@@ -151,20 +151,17 @@ public class MovementSwim extends Movement {
                     || !pre.canWalkThrough(context.bsi, destX, destY + 1, destZ, destUp, fDestUp, context.assumeWalkOnWater)) {
                 return COST_INF;
             }
-            if (dx != 0 || dz != 0) {
-                // Stepping out onto a solid ledge at (destX, y, destZ)
-                BlockState srcUp = context.get(x, y + 1, z);
-                int fSrcUp = pre.flags(srcUp);
-                boolean srcUpOk = (fSrcUp & IS_SUBMERSIBLE_WATER_MASK) != 0
-                        || pre.canWalkThrough(context.bsi, x, y + 1, z, srcUp, fSrcUp, context.assumeWalkOnWater);
-                if (!srcUpOk) {
-                    return COST_INF;
-                }
-                BlockState ledge = context.get(destX, y, destZ);
-                int fLedge = pre.flags(ledge);
-                if (!pre.canWalkOn(context.bsi, destX, y, destZ, ledge, fLedge, context.assumeWalkOnWater)) {
-                    return COST_INF;
-                }
+            BlockState srcUp = context.get(x, y + 1, z);
+            int fSrcUp = pre.flags(srcUp);
+            boolean srcUpOk = (fSrcUp & IS_SUBMERSIBLE_WATER_MASK) != 0
+                    || pre.canWalkThrough(context.bsi, x, y + 1, z, srcUp, fSrcUp, context.assumeWalkOnWater);
+            if (!srcUpOk) {
+                return COST_INF;
+            }
+            BlockState ledge = context.get(destX, y, destZ);
+            int fLedge = pre.flags(ledge);
+            if (!pre.canWalkOn(context.bsi, destX, y, destZ, ledge, fLedge, context.assumeWalkOnWater)) {
+                return COST_INF;
             }
             surfacing = true;
         } else {

@@ -18,6 +18,7 @@
 package baritone.command.macro;
 
 import baritone.cache.CacheFiles;
+import baritone.command.argument.CommandTokenizer;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
@@ -90,22 +91,48 @@ public final class MacroManager {
         if (body == null || body.isEmpty()) {
             return "";
         }
-        String joinedAll = args == null || args.isEmpty() ? "" : String.join(" ", args);
-        StringBuilder out = new StringBuilder(body.length() + joinedAll.length());
+        String joinedRaw = args == null || args.isEmpty() ? "" : String.join(" ", args);
+        StringBuilder joinedQuotedBuilder = new StringBuilder();
+        if (args != null) {
+            for (int i = 0; i < args.size(); i++) {
+                if (i > 0) {
+                    joinedQuotedBuilder.append(' ');
+                }
+                joinedQuotedBuilder.append(CommandTokenizer.quoteIfNeeded(args.get(i)));
+            }
+        }
+        String joinedQuoted = joinedQuotedBuilder.toString();
+
+        StringBuilder out = new StringBuilder(body.length() + joinedQuoted.length());
         int len = body.length();
+        char quote = 0;
         for (int i = 0; i < len; i++) {
             char c = body.charAt(i);
+            if (quote == 0 && (c == '"' || c == '\'')) {
+                quote = c;
+                out.append(c);
+                continue;
+            } else if (quote != 0 && c == quote) {
+                quote = 0;
+                out.append(c);
+                continue;
+            } else if (c == '\\' && i + 1 < len && quote != '\'') {
+                out.append(c).append(body.charAt(i + 1));
+                i++;
+                continue;
+            }
             if (c == '$' && i + 1 < len) {
                 char next = body.charAt(i + 1);
                 if (next == '*') {
-                    out.append(joinedAll);
+                    out.append(quote == 0 ? joinedQuoted : escapeInsideDoubleQuotes(joinedRaw, quote));
                     i++;
                     continue;
                 }
                 if (next >= '1' && next <= '9') {
                     int idx = next - '1';
                     if (args != null && idx < args.size()) {
-                        out.append(args.get(idx));
+                        String val = args.get(idx);
+                        out.append(quote == 0 ? CommandTokenizer.quoteIfNeeded(val) : escapeInsideDoubleQuotes(val, quote));
                     }
                     i++;
                     continue;
@@ -114,6 +141,16 @@ public final class MacroManager {
             out.append(c);
         }
         return out.toString().trim();
+    }
+
+    private static String escapeInsideDoubleQuotes(String s, char quote) {
+        if (s == null) {
+            return "";
+        }
+        if (quote == '"') {
+            return s.replace("\\", "\\\\").replace("\"", "\\\"");
+        }
+        return s;
     }
 
     public synchronized void load() {

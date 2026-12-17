@@ -40,5 +40,9 @@ public enum ThreatTrait {
     /** Sensitive to Bane of Arthropods (spiders, silverfish, endermites, bees). */
     ARTHROPOD,
     /** Sensitive to Impaling (guardians, drowned/aquatic mobs). */
-    AQUATIC
+    AQUATIC,
+    /** Immune to or deflects arrows/bolts (Enderman, Breeze) — never waste bow shots on them! */
+    PROJECTILE_IMMUNE,
+    /** Uses armor/shield-bypassing magic attacks (Witch splash potions, Evoker fangs). */
+    MAGIC_UNBLOCKABLE
 }

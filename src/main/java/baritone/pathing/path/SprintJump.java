@@ -159,6 +159,12 @@ final class SprintJump {
         if (target == null) {
             return null;
         }
+        // Braked sprint jumps flip yaw 180 deg mid-air; never use them under slewRateAiming, #human, or client camera
+        if (!Double.isNaN(target) && (Baritone.settings().slewRateAiming.value
+                || Baritone.settings().humanMode.value
+                || !Baritone.settings().freeLook.value)) {
+            return null;
+        }
         jump.target = target;
         return jump;
     }
@@ -473,9 +479,17 @@ final class SprintJump {
             pushing = throttle > 0;
             accel = AIR_ACCEL;
         }
-        // aiming at a point on the line ignores how fast we're already drifting toward it, so we'd sail past and swing
-        // back forever (the diagonal wiggle). ask for a sideways speed that shrinks with the offset instead
-        double side = Math.max(-0.5, Math.min(0.5, (-across(pos) * 0.3 - across(vel)) / accel));
+        double acrossPos = across(pos);
+        double acrossVel = across(vel);
+        double side;
+        if (Math.abs(acrossPos) < 0.04 && Math.abs(acrossVel) < 0.02) {
+            side = 0.0;
+        } else {
+            double maxSide = (Baritone.settings().slewRateAiming.value || Baritone.settings().humanMode.value || !Baritone.settings().freeLook.value)
+                    ? 0.22
+                    : 0.35;
+            side = Math.max(-maxSide, Math.min(maxSide, (-acrossPos * 0.25 - acrossVel * 0.8) / accel));
+        }
         double forward = throttle * Math.sqrt(1 - side * side);
         float yaw = (float) Math.toDegrees(Math.atan2(uz * forward + ux * side, ux * forward - uz * side)) - 90;
         return new Rotation(yaw, ctx.playerRotations().getPitch());

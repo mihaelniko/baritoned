@@ -22,12 +22,42 @@ import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.pathing.movement.CalculationContext;
 
+import java.util.function.Supplier;
+
 public class PathingCommandContext extends PathingCommand {
 
     public final CalculationContext desiredCalcContext;
+    private final Supplier<CalculationContext> contextSupplier;
 
     public PathingCommandContext(Goal goal, PathingCommandType commandType, CalculationContext context) {
         super(goal, commandType);
         this.desiredCalcContext = context;
+        this.contextSupplier = null;
+    }
+
+    /**
+     * Lazy variant that defers allocating a thread-safe {@link CalculationContext} (and its
+     * {@code ClientChunkCache} snapshot) until {@link baritone.behavior.PathingBehavior} actually
+     * starts a new path calculation or plan-ahead segment.
+     */
+    public PathingCommandContext(Goal goal, PathingCommandType commandType, Supplier<CalculationContext> contextSupplier) {
+        super(goal, commandType);
+        this.desiredCalcContext = null;
+        this.contextSupplier = contextSupplier;
+    }
+
+    public boolean isLazy() {
+        return contextSupplier != null;
+    }
+
+    public Supplier<CalculationContext> getContextSupplier() {
+        return contextSupplier;
+    }
+
+    public CalculationContext resolveCalcContext() {
+        if (desiredCalcContext != null) {
+            return desiredCalcContext;
+        }
+        return contextSupplier != null ? contextSupplier.get() : null;
     }
 }

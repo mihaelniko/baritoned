@@ -20,6 +20,7 @@ package baritone.process;
 import baritone.Baritone;
 import baritone.api.BaritoneAPI;
 import baritone.api.event.events.TickEvent;
+import baritone.api.event.events.WorldEvent;
 import baritone.api.event.listener.AbstractGameEventListener;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
@@ -110,12 +111,15 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
     private Set<Item> keepItems = new HashSet<>();
 
     private int activeShulkerSlot = -1;
+    private Item activeShulkerItem;
+    private int shulkerCountBeforeBreak;
     private BlockPos activeContainerPos;
     private boolean placedTemporaryShulker;
     private int ticksInState;
     private int transferCooldown;
     private int openClickCooldown;
     private boolean needsSegmentCleanup;
+    private long offloadCooldownUntilMs;
 
     public SupplyProcess(Baritone baritone) {
         super(baritone);
@@ -171,16 +175,29 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         if (mode != Mode.IDLE) {
             return true;
         }
+        if (System.currentTimeMillis() < offloadCooldownUntilMs) {
+            return false;
+        }
         this.keepItems = keep == null ? new HashSet<>() : new HashSet<>(keep);
         this.neededItems = Collections.emptyMap();
         this.mode = Mode.OFFLOAD;
         this.state = State.PLANNING;
         this.activeShulkerSlot = -1;
+        this.activeShulkerItem = null;
         this.activeContainerPos = null;
         this.placedTemporaryShulker = false;
         this.ticksInState = 0;
         this.planner.clearExhausted();
         return true;
+    }
+
+    @Override
+    public void onWorldEvent(WorldEvent event) {
+        planner.clearAll();
+        offloadCooldownUntilMs = 0L;
+        if (mode != Mode.IDLE) {
+            finishAndCleanup(false);
+        }
     }
 
     @Override
@@ -221,8 +238,10 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
     @Override
     public PathingCommand onTick(boolean calcFailed, boolean isSafeToCancel) {
         if (needsSegmentCleanup) {
+            if (!baritone.getPathingBehavior().cancelSegmentIfSafe()) {
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+            }
             needsSegmentCleanup = false;
-            baritone.getPathingBehavior().cancelSegmentIfSafe();
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         if (mode == Mode.IDLE || ctx.player() == null || ctx.world() == null) {
@@ -239,16 +258,21 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
 
         switch (state) {
             case PLANNING:
+                baritone.getInputOverrideHandler().clearAllKeys();
                 return tickPlanning();
             case PLACING_SHULKER:
+                baritone.getInputOverrideHandler().clearAllKeys();
                 return tickPlacingShulker(isSafeToCancel);
             case MOVING_TO_CONTAINER:
                 return tickMovingToContainer(calcFailed);
             case OPENING_CONTAINER:
+                baritone.getInputOverrideHandler().clearAllKeys();
                 return tickOpeningContainer(isSafeToCancel);
             case TRANSFERRING:
+                baritone.getInputOverrideHandler().clearAllKeys();
                 return tickTransferring();
             case BREAKING_SHULKER:
+                baritone.getInputOverrideHandler().clearAllKeys();
                 return tickBreakingShulker(isSafeToCancel);
             case COLLECTING_SHULKER:
                 return tickCollectingShulker();
@@ -263,7 +287,7 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         BlockPos feet = ctx.playerFeet();
         boolean allowShulkers = Baritone.settings().supplyAllowShulkers.value;
         boolean allowEnder = Baritone.settings().supplyAllowEnderChest.value;
-        int radiusChunks = Math.max(2, (Baritone.settings().supplySearchRadius.value + 15) >> 4);
+        int radiusChunks = Math.max(2, Math.min(8, (Baritone.settings().supplySearchRadius.value + 15) >> 4));
 
         List<BlockPos> worldContainers = scanContainers(getContainerLookup(), radiusChunks);
         List<BlockPos> enderChests = allowEnder ? scanContainers(getEnderChestLookup(), radiusChunks) : Collections.emptyList();
@@ -279,6 +303,7 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
             SupplyPlanner.RestockPlan plan = planOpt.get();
             if (plan.kind == SupplyPlanner.SourceKind.INVENTORY_SHULKER) {
                 activeShulkerSlot = plan.shulkerSlot;
+                activeShulkerItem = inv.get(activeShulkerSlot).getItem();
                 activeContainerPos = findShulkerPlacementSpot(feet);
                 if (activeContainerPos == null) {
                     logDebug("SupplyProcess: no clear adjacent block to place shulker box");
@@ -305,6 +330,7 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
                     BlockPos spot = findShulkerPlacementSpot(feet);
                     if (spot != null) {
                         activeShulkerSlot = shulkerSlot;
+                        activeShulkerItem = inv.get(activeShulkerSlot).getItem();
                         activeContainerPos = spot;
                         placedTemporaryShulker = true;
                         transition(State.PLACING_SHULKER);
@@ -312,12 +338,13 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
                     }
                 }
             }
-            BlockPos nearest = nearestPos(worldContainers, feet);
+            BlockPos nearest = nearestNonExhaustedPos(worldContainers, feet);
             if (nearest == null && allowEnder) {
-                nearest = nearestPos(enderChests, feet);
+                nearest = nearestNonExhaustedPos(enderChests, feet);
             }
             if (nearest == null) {
-                logDebug("SupplyProcess: no storage container found for offload");
+                logDebug("SupplyProcess: no available storage container found for offload (cooling down 10s)");
+                offloadCooldownUntilMs = System.currentTimeMillis() + 10_000L;
                 finishAndCleanup(true);
                 return new PathingCommand(null, PathingCommandType.DEFER);
             }
@@ -344,13 +371,24 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
             if (!baritone.getInventoryBehavior().attemptToPutOnHotbar(activeShulkerSlot, s -> false)) {
                 return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
-            // Re-locate shulker on hotbar next tick
+            // Re-locate the matching shulker on hotbar
             List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
+            int fallback = -1;
             for (int i = 0; i < 9; i++) {
-                if (SupplyPlanner.isShulkerBox(inv.get(i))) {
-                    activeShulkerSlot = i;
-                    break;
+                ItemStack st = inv.get(i);
+                if (SupplyPlanner.isShulkerBox(st)) {
+                    if (activeShulkerItem != null && st.getItem() == activeShulkerItem) {
+                        activeShulkerSlot = i;
+                        fallback = i;
+                        break;
+                    }
+                    if (fallback < 0) {
+                        fallback = i;
+                    }
                 }
+            }
+            if (fallback >= 0) {
+                activeShulkerSlot = fallback;
             }
             return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
         }
@@ -358,12 +396,16 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         BlockPos support = activeContainerPos.below();
         Optional<Rotation> rot = RotationUtils.reachableOffset(ctx, support,
                 new net.minecraft.world.phys.Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5),
-                ctx.playerController().getBlockReachDistance(), false);
+                ctx.playerController().getBlockReachDistance(), true);
         if (rot.isEmpty()) {
             return new PathingCommand(new GoalGetToBlock(activeContainerPos), PathingCommandType.SET_GOAL_AND_PATH);
         }
         baritone.getLookBehavior().updateTarget(rot.get(), true);
-        if (ctx.isLookingAt(support)) {
+        baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, true);
+        if (ctx.player().isCrouching()
+                && ctx.isLookingAt(support)
+                && ctx.objectMouseOver() instanceof net.minecraft.world.phys.BlockHitResult bhr
+                && bhr.getDirection() == Direction.UP) {
             baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
         }
         return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
@@ -433,6 +475,10 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         int containerSlots = getContainerSlotCount(menu);
         boolean transferredOne = false;
         if (mode == Mode.RESTOCK) {
+            List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
+            int freeSlots = SupplyPlanner.countFreeSlots(inv);
+            // Reserve 1 free inventory slot when unpacking a temporary shulker so we can pick the shulker back up
+            int minReserve = placedTemporaryShulker ? 1 : 0;
             for (int i = 0; i < containerSlots && i < menu.slots.size(); i++) {
                 ItemStack stack = menu.slots.get(i).getItem();
                 if (stack.isEmpty()) {
@@ -440,29 +486,39 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
                 }
                 int want = neededItems.getOrDefault(stack.getItem(), 0);
                 if (want > 0) {
-                    int take = stack.getCount();
-                    ctx.playerController().windowClick(menu.containerId, i, 0, ContainerInput.QUICK_MOVE, ctx.player());
-                    int remain = want - take;
-                    if (remain <= 0) {
-                        neededItems.remove(stack.getItem());
-                    } else {
-                        neededItems.put(stack.getItem(), remain);
+                    boolean canMerge = hasPartialStackRoom(inv, stack);
+                    if (freeSlots <= minReserve && !canMerge) {
+                        continue;
                     }
-                    transferredOne = true;
-                    break;
+                    int beforeCount = stack.getCount();
+                    ctx.playerController().windowClick(menu.containerId, i, 0, ContainerInput.QUICK_MOVE, ctx.player());
+                    int afterCount = menu.slots.get(i).getItem().getCount();
+                    int moved = Math.max(0, beforeCount - afterCount);
+                    if (moved > 0) {
+                        int remain = want - moved;
+                        if (remain <= 0) {
+                            neededItems.remove(stack.getItem());
+                        } else {
+                            neededItems.put(stack.getItem(), remain);
+                        }
+                        transferredOne = true;
+                        break;
+                    }
                 }
             }
         } else if (mode == Mode.OFFLOAD) {
             List<ItemStack> inv = ctx.player().getInventory().getNonEquipmentItems();
             List<Integer> offloadInvSlots = SupplyPlanner.selectOffloadSlots(inv, keepItems);
-            boolean containerHasSpace = hasEmptyContainerSlot(menu, containerSlots);
-            if (containerHasSpace && !offloadInvSlots.isEmpty()) {
-                int invIdx = offloadInvSlots.get(0);
+            boolean hasEmpty = hasEmptyContainerSlot(menu, containerSlots);
+            for (int invIdx : offloadInvSlots) {
                 int menuSlot = inventoryIndexToMenuSlot(invIdx, containerSlots);
-                if (menuSlot >= containerSlots && menuSlot < menu.slots.size()
-                        && !menu.slots.get(menuSlot).getItem().isEmpty()) {
-                    ctx.playerController().windowClick(menu.containerId, menuSlot, 0, ContainerInput.QUICK_MOVE, ctx.player());
-                    transferredOne = true;
+                if (menuSlot >= containerSlots && menuSlot < menu.slots.size()) {
+                    ItemStack st = menu.slots.get(menuSlot).getItem();
+                    if (!st.isEmpty() && (hasEmpty || containerHasPartialRoom(menu, containerSlots, st))) {
+                        ctx.playerController().windowClick(menu.containerId, menuSlot, 0, ContainerInput.QUICK_MOVE, ctx.player());
+                        transferredOne = true;
+                        break;
+                    }
                 }
             }
         }
@@ -487,14 +543,34 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
 
     private void advancePostTransfer() {
         if (placedTemporaryShulker) {
+            shulkerCountBeforeBreak = countInventoryShulkers();
             transition(State.BREAKING_SHULKER);
             return;
         }
         if (mode == Mode.RESTOCK && !neededItems.isEmpty()) {
             transition(State.PLANNING);
+        } else if (mode == Mode.OFFLOAD
+                && ctx.player() != null
+                && SupplyPlanner.countFreeSlots(ctx.player().getInventory().getNonEquipmentItems())
+                        <= Baritone.settings().supplyOffloadFreeSlotThreshold.value
+                && !SupplyPlanner.selectOffloadSlots(ctx.player().getInventory().getNonEquipmentItems(), keepItems).isEmpty()) {
+            transition(State.PLANNING);
         } else {
             finishAndCleanup(true);
         }
+    }
+
+    private int countInventoryShulkers() {
+        if (ctx.player() == null) {
+            return 0;
+        }
+        int count = 0;
+        for (ItemStack st : ctx.player().getInventory().getNonEquipmentItems()) {
+            if (SupplyPlanner.isShulkerBox(st)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private PathingCommand tickBreakingShulker(boolean isSafeToCancel) {
@@ -523,13 +599,13 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
     }
 
     private PathingCommand tickCollectingShulker() {
-        if (ticksInState > 60) {
+        if (countInventoryShulkers() > shulkerCountBeforeBreak || ticksInState > 80) {
             placedTemporaryShulker = false;
             if (mode == Mode.RESTOCK && !neededItems.isEmpty()) {
                 transition(State.PLANNING);
-            } else {
-                finishAndCleanup(true);
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             }
+            finishAndCleanup(true);
             return new PathingCommand(null, PathingCommandType.DEFER);
         }
         BlockPos dropPos = null;
@@ -541,6 +617,10 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
             }
         }
         if (dropPos == null) {
+            // Wait up to 15 ticks for the server's ItemEntity spawn packet before assuming it was picked up
+            if (ticksInState < 15) {
+                return new PathingCommand(new GoalBlock(activeContainerPos), PathingCommandType.REVALIDATE_GOAL_AND_PATH);
+            }
             placedTemporaryShulker = false;
             if (mode == Mode.RESTOCK && !neededItems.isEmpty()) {
                 transition(State.PLANNING);
@@ -607,10 +687,13 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
         return null;
     }
 
-    private static BlockPos nearestPos(List<BlockPos> positions, BlockPos from) {
+    private BlockPos nearestNonExhaustedPos(List<BlockPos> positions, BlockPos from) {
         BlockPos best = null;
         double bestDist = Double.POSITIVE_INFINITY;
         for (BlockPos p : positions) {
+            if (planner.isExhausted(p)) {
+                continue;
+            }
             double d = p.distSqr(from);
             if (d < bestDist) {
                 bestDist = d;
@@ -618,6 +701,27 @@ public final class SupplyProcess extends BaritoneProcessHelper implements ISuppl
             }
         }
         return best;
+    }
+
+    private static boolean hasPartialStackRoom(List<ItemStack> inv, ItemStack incoming) {
+        int limit = Math.min(36, inv.size());
+        for (int i = 0; i < limit; i++) {
+            ItemStack st = inv.get(i);
+            if (!st.isEmpty() && st.getCount() < st.getMaxStackSize() && ItemStack.isSameItemSameComponents(st, incoming)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containerHasPartialRoom(AbstractContainerMenu menu, int containerSlots, ItemStack incoming) {
+        for (int i = 0; i < containerSlots && i < menu.slots.size(); i++) {
+            ItemStack st = menu.slots.get(i).getItem();
+            if (!st.isEmpty() && st.getCount() < st.getMaxStackSize() && ItemStack.isSameItemSameComponents(st, incoming)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int getContainerSlotCount(AbstractContainerMenu menu) {

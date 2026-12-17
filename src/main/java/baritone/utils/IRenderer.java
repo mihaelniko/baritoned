@@ -228,7 +228,11 @@ public interface IRenderer {
         final double dy = y2 - y1;
         final double dz = z2 - z1;
 
-        final double invMag = 1.0 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+        final double lenSq = dx * dx + dy * dy + dz * dz;
+        if (lenSq < 1e-12) {
+            return;
+        }
+        final double invMag = 1.0 / Math.sqrt(lenSq);
         final float nx = (float) (dx * invMag);
         final float ny = (float) (dy * invMag);
         final float nz = (float) (dz * invMag);

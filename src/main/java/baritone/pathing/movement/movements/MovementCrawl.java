@@ -115,9 +115,11 @@ public class MovementCrawl extends Movement {
             // Sprint-swim out of water into the 1-block passage
             entryExtra = 1.0;
         } else if (context.allowTrapdoors
-                && (((fSrcHead & IS_HAND_OPENABLE_TRAPDOOR_MASK) != 0)
-                || ((fSrcFeet & IS_HAND_OPENABLE_TRAPDOOR_MASK) != 0))) {
-            // Toggle hand-openable trapdoor closed to force Pose.SWIMMING
+                && (((fSrcHead & IS_HAND_OPENABLE_TRAPDOOR_MASK) != 0 && srcHead.getValue(TrapDoorBlock.OPEN))
+                || ((fSrcFeet & IS_HAND_OPENABLE_TRAPDOOR_MASK) != 0
+                        && srcFeet.getValue(TrapDoorBlock.OPEN)
+                        && srcFeet.getValue(TrapDoorBlock.HALF) == net.minecraft.world.level.block.state.properties.Half.TOP))) {
+            // Toggle hand-openable trapdoor closed to force Pose.SWIMMING (a bottom-half trapdoor at feet lies on the floor)
             entryExtra = 2.0;
         } else {
             return COST_INF;

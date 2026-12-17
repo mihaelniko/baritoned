@@ -100,12 +100,18 @@ public final class HpaGuidance {
         CorridorCell cell = corridorCells.get(chunkKey);
         if (cell != null) {
             double toExit = GoalXZ.calculate(x - cell.targetX, z - cell.targetZ);
+            int dy = cell.targetY - y;
+            if (dy > 0) {
+                toExit += dy * ActionCosts.JUMP_ONE_BLOCK_COST;
+            } else if (dy < 0) {
+                toExit += (-dy) * (ActionCosts.FALL_N_BLOCKS_COST[2] * 0.5);
+            }
             double corridorH = toExit + cell.remainingAfterTarget * MACRO_TO_SPRINT_SCALE;
             return Math.max(rawH, corridorH);
         }
         double haloRem = haloCells.get(chunkKey);
         if (!Double.isNaN(haloRem)) {
-            return Math.max(rawH, haloRem * MACRO_TO_SPRINT_SCALE + HALO_OFFSET);
+            return Math.max(rawH, haloRem * MACRO_TO_SPRINT_SCALE) + HALO_OFFSET;
         }
         return rawH + OFF_CORRIDOR_PENALTY;
     }

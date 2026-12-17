@@ -251,8 +251,9 @@ public enum FasterWorldScanner implements IWorldScanner {
         int chunkY = chunk.getMinY();
         LevelChunkSection[] sections = chunk.getSections();
         int l = sections.length;
-        int i = playerSection - 1;
-        int j = playerSection;
+        int clamped = Math.max(0, Math.min(l, playerSection));
+        int i = clamped - 1;
+        int j = clamped;
         for (; (i >= 0 || j < l) && blocks.size() < max; ++j, --i) {
             if (j < l) {
                 visitSection(lookup, sections[j], blocks, chunkX, chunkY + j * 16, chunkZ, max, globalPaletteCache);

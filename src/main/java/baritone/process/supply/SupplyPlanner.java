@@ -123,6 +123,10 @@ public final class SupplyPlanner {
         exhaustedContainers.add(pos.immutable());
     }
 
+    public boolean isExhausted(BlockPos pos) {
+        return exhaustedContainers.contains(pos);
+    }
+
     public void clearExhausted() {
         exhaustedContainers.clear();
     }

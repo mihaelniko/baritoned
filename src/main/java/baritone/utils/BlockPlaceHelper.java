@@ -42,8 +42,11 @@ public class BlockPlaceHelper {
             rightClickTimer--;
             return;
         }
+        if (!rightClickRequested || ctx.player().isHandsBusy()) {
+            return;
+        }
         HitResult mouseOver = ctx.objectMouseOver();
-        if (!rightClickRequested || ctx.player().isHandsBusy() || mouseOver == null || mouseOver.getType() != HitResult.Type.BLOCK) {
+        if (mouseOver == null || mouseOver.getType() != HitResult.Type.BLOCK) {
             return;
         }
         for (InteractionHand hand : InteractionHand.values()) {

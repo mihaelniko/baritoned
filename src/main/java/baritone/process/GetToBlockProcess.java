@@ -39,6 +39,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class GetToBlockProcess extends BaritoneProcessHelper implements IGetToBlockProcess {
 
@@ -49,6 +50,7 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
 
     private int tickCount = 0;
     private int arrivalTickCount = 0;
+    private final AtomicBoolean scanInFlight = new AtomicBoolean(false);
 
     public GetToBlockProcess(Baritone baritone) {
         super(baritone);
@@ -74,6 +76,20 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
         if (knownLocations == null) {
             rescan(new ArrayList<>(), new GetToBlockCalculationContext(false));
         }
+        // Trigger periodic background rescan BEFORE the empty-locations early return so exploreForBlocks
+        // actually discovers newly loaded blocks while wandering!
+        int mineGoalUpdateInterval = Baritone.settings().mineGoalUpdateInterval.value;
+        if (mineGoalUpdateInterval != 0 && tickCount++ % mineGoalUpdateInterval == 0 && scanInFlight.compareAndSet(false, true)) {
+            List<BlockPos> current = new ArrayList<>(knownLocations);
+            CalculationContext context = new GetToBlockCalculationContext(true);
+            Baritone.getExecutor().execute(() -> {
+                try {
+                    rescan(current, context);
+                } finally {
+                    scanInFlight.set(false);
+                }
+            });
+        }
         if (knownLocations.isEmpty()) {
             if (Baritone.settings().exploreForBlocks.value && !calcFailed) {
                 return new PathingCommand(new GoalRunAway(1, start) {
@@ -86,7 +102,7 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
                     public double heuristic() {
                         return Double.NEGATIVE_INFINITY;
                     }
-                }, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
+                }, PathingCommandType.REVALIDATE_GOAL_AND_PATH);
             }
             logDirect("No known locations of " + gettingTo + ", canceling GetToBlock");
             if (isSafeToCancel) {
@@ -108,12 +124,6 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
                 return new PathingCommand(goal, PathingCommandType.CANCEL_AND_SET_GOAL);
             }
         }
-        int mineGoalUpdateInterval = Baritone.settings().mineGoalUpdateInterval.value;
-        if (mineGoalUpdateInterval != 0 && tickCount++ % mineGoalUpdateInterval == 0) { // big brain
-            List<BlockPos> current = new ArrayList<>(knownLocations);
-            CalculationContext context = new GetToBlockCalculationContext(true);
-            Baritone.getExecutor().execute(() -> rescan(current, context));
-        }
         if (goal.isInGoal(ctx.playerFeet()) && goal.isInGoal(baritone.getPathingBehavior().pathStart()) && isSafeToCancel) {
             // we're there
             if (rightClickOnArrival(gettingTo.getBlock())) {
@@ -121,6 +131,7 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
                     onLostControl();
                     return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
                 }
+                return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
             } else {
                 onLostControl();
                 return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
@@ -215,10 +226,11 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
 
     @Override
     public String displayName0() {
-        if (knownLocations.isEmpty()) {
+        List<BlockPos> locs = knownLocations;
+        if (locs == null || locs.isEmpty()) {
             return "Exploring randomly to find " + gettingTo + ", no known locations";
         }
-        return "Get To " + gettingTo + ", " + knownLocations.size() + " known locations";
+        return "Get To " + gettingTo + ", " + locs.size() + " known locations";
     }
 
     private void rescan(List<BlockPos> known, CalculationContext context) {
@@ -231,9 +243,9 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
             }
             blacklistSnapshot = new ArrayList<>(blacklist);
         }
-        // the scan is the slow part, and it used to run while holding the lock that onTick also takes
-        // so every mineGoalUpdateInterval ticks the client thread sat and waited for a whole world scan to finish
-        List<BlockPos> positions = MineProcess.searchWorld(context, new BlockOptionalMetaLookup(target), 64, known, blacklistSnapshot, Collections.emptyList());
+        // GetToBlock only needs to reach the block (not mine it), so pass requireBreakable=false
+        // allowing unbreakable/liquid blocks like bedrock, end_portal_frame, water, and lava.
+        List<BlockPos> positions = MineProcess.searchWorld(context, new BlockOptionalMetaLookup(target), 64, known, blacklistSnapshot, Collections.emptyList(), false);
         synchronized (this) {
             if (gettingTo != target) {
                 return; // we're getting to something else now (or nothing), this answer is for the old one
@@ -286,7 +298,9 @@ public final class GetToBlockProcess extends BaritoneProcessHelper implements IG
         if (!Baritone.settings().rightClickContainerOnArrival.value) {
             return false;
         }
-        return block == Blocks.CRAFTING_TABLE || block == Blocks.FURNACE || block == Blocks.BLAST_FURNACE || block == Blocks.ENDER_CHEST || block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST;
+        return block == Blocks.CRAFTING_TABLE || block == Blocks.FURNACE || block == Blocks.BLAST_FURNACE
+                || block == Blocks.SMOKER || block == Blocks.BARREL
+                || block == Blocks.ENDER_CHEST || block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST;
     }
 
     private boolean blockOnTopMustBeRemoved(Block block) {

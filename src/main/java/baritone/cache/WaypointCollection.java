@@ -53,6 +53,7 @@ public class WaypointCollection implements IWaypointCollection {
     private final Map<IWaypoint.Tag, Set<IWaypoint>> waypoints;
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final Object ioLock = new Object();
+    private volatile Set<IWaypoint> cachedAllWaypoints = Collections.emptySet();
 
     public WaypointCollection(Path directory) {
         this.directory = directory;
@@ -66,12 +67,29 @@ public class WaypointCollection implements IWaypointCollection {
         load();
     }
 
+    private void rebuildAllSnapshotLocked() {
+        int total = 0;
+        for (Set<IWaypoint> set : this.waypoints.values()) {
+            total += set.size();
+        }
+        if (total == 0) {
+            this.cachedAllWaypoints = Collections.emptySet();
+            return;
+        }
+        Set<IWaypoint> copy = new HashSet<>(total * 2);
+        for (Set<IWaypoint> set : this.waypoints.values()) {
+            copy.addAll(set);
+        }
+        this.cachedAllWaypoints = Collections.unmodifiableSet(copy);
+    }
+
     private void load() {
         lock.writeLock().lock();
         try {
             for (Waypoint.Tag tag : Waypoint.Tag.values()) {
                 loadLocked(tag);
             }
+            rebuildAllSnapshotLocked();
         } finally {
             lock.writeLock().unlock();
         }
@@ -146,6 +164,7 @@ public class WaypointCollection implements IWaypointCollection {
             Set<IWaypoint> set = waypoints.get(waypoint.getTag());
             if (set.add(waypoint)) {
                 snapshot = new ArrayList<>(set);
+                rebuildAllSnapshotLocked();
             }
         } finally {
             lock.writeLock().unlock();
@@ -163,6 +182,7 @@ public class WaypointCollection implements IWaypointCollection {
             Set<IWaypoint> set = waypoints.get(waypoint.getTag());
             if (set.remove(waypoint)) {
                 snapshot = new ArrayList<>(set);
+                rebuildAllSnapshotLocked();
             }
         } finally {
             lock.writeLock().unlock();
@@ -184,6 +204,7 @@ public class WaypointCollection implements IWaypointCollection {
             if (set.remove(existing)) {
                 set.add(updated);
                 snapshot = new ArrayList<>(set);
+                rebuildAllSnapshotLocked();
             }
         } finally {
             lock.writeLock().unlock();
@@ -208,6 +229,7 @@ public class WaypointCollection implements IWaypointCollection {
             if (set.remove(existing)) {
                 set.add(updated);
                 snapshot = new ArrayList<>(set);
+                rebuildAllSnapshotLocked();
             }
         } finally {
             lock.writeLock().unlock();
@@ -285,6 +307,9 @@ public class WaypointCollection implements IWaypointCollection {
                     dirtySnapshots.put(tag, new ArrayList<>(set));
                 }
             }
+            if (added > 0) {
+                rebuildAllSnapshotLocked();
+            }
         } finally {
             lock.writeLock().unlock();
         }
@@ -318,16 +343,7 @@ public class WaypointCollection implements IWaypointCollection {
 
     @Override
     public Set<IWaypoint> getAllWaypoints() {
-        lock.readLock().lock();
-        try {
-            Set<IWaypoint> copy = new HashSet<>();
-            for (Set<IWaypoint> set : this.waypoints.values()) {
-                copy.addAll(set);
-            }
-            return Collections.unmodifiableSet(copy);
-        } finally {
-            lock.readLock().unlock();
-        }
+        return cachedAllWaypoints;
     }
 
     private static final class JsonWaypoint {

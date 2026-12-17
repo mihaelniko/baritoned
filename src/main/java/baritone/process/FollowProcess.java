@@ -22,12 +22,15 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import baritone.api.pathing.goals.GoalNear;
+import baritone.api.pathing.goals.GoalRunAway;
 import baritone.api.process.IFollowProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
+import baritone.pathing.movement.MovementHelper;
 import baritone.process.follow.VelocityPredictor;
 import baritone.utils.BaritoneProcessHelper;
+import baritone.utils.BlockStateInterface;
 import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
@@ -78,6 +81,10 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
         }
 
         if (cache.isEmpty()) {
+            if (calcFailed) {
+                lastKnownTargetPos = null;
+                return new PathingCommand(null, PathingCommandType.DEFER);
+            }
             if (!into && lastKnownTargetPos != null
                     && now - lastSeenTick <= Baritone.settings().followLostTargetTicks.value) {
                 if (ctx.playerFeet().distSqr(lastKnownTargetPos) <= 4) {
@@ -112,20 +119,43 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
     }
 
     private Goal towards(Entity following) {
-        Vec3 basePos = following.position();
-        if (!into && Baritone.settings().followVelocityPrediction.value) {
+        Vec3 actualPos = following.position();
+        if (into) {
+            return new GoalBlock(new BetterBlockPos(actualPos.x, actualPos.y, actualPos.z));
+        }
+
+        // Compute standoff retreat from the target's ACTUAL position with hysteresis so we never kite jitter or aim into walls
+        double standoff = Baritone.settings().followStandoffDistance.value;
+        if (standoff > 0.0 && ctx.player() != null) {
+            double dist = following.distanceTo(ctx.player());
+            if (dist < standoff - 0.5) {
+                return new GoalRunAway(standoff, following.blockPosition());
+            }
+        }
+
+        Vec3 basePos = actualPos;
+        if (Baritone.settings().followVelocityPrediction.value) {
             double dist = ctx.player() != null ? following.distanceTo(ctx.player()) : 0.0;
             double leadTicks = Math.min(12.0, Math.max(2.0, dist * 0.6));
-            basePos = velocityPredictor.predictPosition(
+            Vec3 predicted = velocityPredictor.predictPosition(
                     following.getId(),
-                    basePos,
+                    actualPos,
                     leadTicks,
                     Baritone.settings().followLeadMaxBlocks.value
             );
-        }
-
-        if (into) {
-            return new GoalBlock(new BetterBlockPos(basePos.x, basePos.y, basePos.z));
+            // Clamp predicted position against solid walls so we don't pathfind into an unreachable block
+            if (ctx.world() != null) {
+                BetterBlockPos predBlock = new BetterBlockPos(predicted.x, predicted.y, predicted.z);
+                if (!MovementHelper.canWalkThrough(ctx, predBlock)) {
+                    Vec3 mid = actualPos.lerp(predicted, 0.5);
+                    BetterBlockPos midBlock = new BetterBlockPos(mid.x, mid.y, mid.z);
+                    basePos = MovementHelper.canWalkThrough(ctx, midBlock) ? mid : actualPos;
+                } else {
+                    basePos = predicted;
+                }
+            } else {
+                basePos = predicted;
+            }
         }
 
         Vec3 targetVec = VelocityPredictor.computeTargetPosition(
@@ -135,7 +165,7 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
                 Baritone.settings().followOffsetDistance.value,
                 Baritone.settings().followOffsetDirection.value,
                 Baritone.settings().followRelativeToTargetHeading.value,
-                Baritone.settings().followStandoffDistance.value
+                0.0
         );
         BlockPos pos = new BetterBlockPos(targetVec.x, targetVec.y, targetVec.z);
         return new GoalNear(pos, Baritone.settings().followRadius.value);
@@ -162,6 +192,11 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
     }
 
     private void ensureScanned(long now) {
+        if (now < lastScanTick) {
+            // World gameTime jumped backwards (e.g. dimension change or /time set); reset scan timestamp
+            lastScanTick = Long.MIN_VALUE;
+            blacklistedUntilTick.clear();
+        }
         if (lastScanTick == now && cache != null) {
             return;
         }
@@ -208,6 +243,9 @@ public final class FollowProcess extends BaritoneProcessHelper implements IFollo
     public String displayName0() {
         if (cache.isEmpty() && lastKnownTargetPos != null) {
             return "Following last known " + lastKnownTargetPos;
+        }
+        if (cache.size() > 3) {
+            return "Following " + cache.size() + " entities";
         }
         return "Following " + cache;
     }

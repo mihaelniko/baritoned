@@ -917,6 +917,13 @@ public final class Settings {
     public final Setting<Integer> itemSaverThreshold = new Setting<>(10);
 
     /**
+     * When enabled alongside a healthy Stone Pickaxe on the hotbar, prefer Stone Pickaxe over
+     * Iron Pickaxe for ordinary stone-layer blocks (stone, cobblestone, coal ore, iron ore) so
+     * iron pickaxe durability is conserved for deepslate and diamond-tier ores.
+     */
+    public final Setting<Boolean> conserveIronToolsOnStone = new Setting<>(false);
+
+    /**
      * Always prefer silk touch tools over regular tools. This will not sacrifice speed, but it will always prefer silk
      * touch tools over other tools of the same speed. This includes always choosing ANY silk touch tool over your hand.
      */
@@ -2048,7 +2055,7 @@ public final class Settings {
     /**
      * Minimum block distance between consecutive automatic torches placed by {@link #humanAutoTorch}.
      */
-    public final Setting<Integer> humanTorchMinSpacing = new Setting<>(7);
+    public final Setting<Integer> humanTorchMinSpacing = new Setting<>(8);
 
     /**
      * Spacing in blocks between side branches in RealisticExplorerProcess branch-mining mode.
@@ -2331,9 +2338,11 @@ public final class Settings {
 
     /**
      * Target underground Y-level for continuous diamond branch mining in {@code #diamondloop}
-     * (default {@code -54} stays just above the MC 26.3 Y=-55 cave lava ocean while maintaining high diamond density).
+     * (default {@code -56}: feet at Y=-56, head/eye-level poke-holes at Y=-55 peak density,
+     * floor at Y=-57 well above bedrock Y=-60, and ceiling at Y=-54 strictly above the MC 26.3
+     * Y=-55 cave lava surface).
      */
-    public final Setting<Integer> diamondLoopTargetY = new Setting<>(-54);
+    public final Setting<Integer> diamondLoopTargetY = new Setting<>(-56);
 
     /**
      * Target underground Y-level for iron gathering phases in {@code #diamondloop} (MC 26.3 peak iron elevation is Y=16).
@@ -2343,12 +2352,12 @@ public final class Settings {
     /**
      * Spacing in blocks between alternating side branches in {@code #diamondloop}.
      */
-    public final Setting<Integer> diamondLoopBranchSpacing = new Setting<>(4);
+    public final Setting<Integer> diamondLoopBranchSpacing = new Setting<>(10);
 
     /**
      * Length in blocks of each alternating side branch in {@code #diamondloop}.
      */
-    public final Setting<Integer> diamondLoopBranchLength = new Setting<>(32);
+    public final Setting<Integer> diamondLoopBranchLength = new Setting<>(48);
 
     /**
      * Allow {@code #diamondloop} to craft a Diamond Pickaxe once carried diamonds meet
@@ -2359,12 +2368,26 @@ public final class Settings {
     /**
      * Minimum diamonds required in inventory before {@code #diamondloop} spends 3 diamonds on a Diamond Pickaxe.
      */
-    public final Setting<Integer> diamondLoopDiamondPickaxeReserve = new Setting<>(5);
+    public final Setting<Integer> diamondLoopDiamondPickaxeReserve = new Setting<>(3);
 
     /**
      * Allow {@code #diamondloop} to craft Iron Armor progressively from surplus iron for cave survival.
      */
     public final Setting<Boolean> diamondLoopCraftArmor = new Setting<>(true);
+
+    /**
+     * Minimum iron-or-better armor pieces (0..4) crafted at Y=16 before descending to deep deepslate Y=-54.
+     * Default {@code 1} crafts an Iron Chestplate (+6 armor) alongside Iron Pickaxes + Shield before deep descent.
+     */
+    public final Setting<Integer> diamondLoopMinArmorPiecesBeforeDeep = new Setting<>(1);
+
+    /**
+     * Minimum healthy iron-or-better pickaxes crafted at Y=16 before descending to Y=-56. Two iron
+     * pickaxes (~500 durability) paired with last-iron-pickaxe deepslate conservation (&lt;= 35 dur
+     * falls back to free stone pickaxes on plain deepslate) reliably reach a Diamond Pickaxe on the
+     * first descent without spending 6-10 extra minutes over-mining unused iron at Y=16.
+     */
+    public final Setting<Integer> diamondLoopMinIronPickaxesBeforeDeep = new Setting<>(2);
 
     /**
      * Allow {@code #diamondloop} to craft a Shield as soon as iron and wood are available.
@@ -2381,7 +2404,7 @@ public final class Settings {
      * Default {@code #human} preset ({@code "stealth"}, {@code "casual"}, or {@code "cautious"})
      * automatically applied by {@code #diamondloop} when {@link #humanMode} is not yet enabled.
      */
-    public final Setting<String> diamondLoopHumanPreset = new Setting<>("cautious");
+    public final Setting<String> diamondLoopHumanPreset = new Setting<>("casual");
 
     /**
      * A map of lowercase setting field names to their respective setting

@@ -107,7 +107,9 @@ public final class BuildDependencyGraph {
 
         // Wall-mounted blocks (must be checked BEFORE TorchBlock since WallTorchBlock extends TorchBlock)
         if (block instanceof WallTorchBlock
+                || block instanceof RedstoneWallTorchBlock
                 || block instanceof WallSignBlock
+                || block instanceof WallHangingSignBlock
                 || block instanceof WallBannerBlock
                 || block instanceof LadderBlock
                 || block instanceof TripWireHookBlock

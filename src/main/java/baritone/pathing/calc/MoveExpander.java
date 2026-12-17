@@ -208,6 +208,7 @@ public final class MoveExpander {
         final boolean srcDownClimbable = (fSrcDown & IS_CLIMBABLE_MASK) != 0;
         final boolean srcDownBottomSlab = (fSrcDown & IS_BOTTOM_SLAB_MASK) != 0;
         final boolean srcStandingOnBlock = mustBeSolidToWalkOnFast(context, srcDown, fSrcDown, srcFeetBlock);
+        final boolean srcFloatingInWater = (fSrcDown & IS_WATER_MASK) != 0 && !srcStandingOnBlock;
         final boolean srcOnSoulSand = srcDownBlock == Blocks.SOUL_SAND;
         final boolean srcOnMagma = srcDownBlock == Blocks.MAGMA_BLOCK;
 
@@ -299,10 +300,13 @@ public final class MoveExpander {
                             && MovementHelper.isTrapdoorUsableAsLadder(bsi, x, y, z, srcFeet));
                     boolean pillarPossible = pillarLadder || (!srcDownClimbable && !srcDownBottomSlab);
                     if (pillarPossible && (fSrcUp2 & IS_FENCE_GATE_MASK) == 0) {
-                        if ((fSrcUp2 & IS_WATER_MASK) != 0 && (fSrcFeet & IS_WATER_MASK) != 0 && (fSrcHead & IS_WATER_MASK) != 0
+                        if ((fSrcFeet & IS_WATER_MASK) != 0 && (fSrcHead & IS_WATER_MASK) != 0
                                 && (fSrcFeet & IS_BUBBLE_COLUMN_DOWN_MASK) == 0
                                 && (fSrcHead & IS_BUBBLE_COLUMN_DOWN_MASK) == 0
-                                && (fSrcUp2 & IS_BUBBLE_COLUMN_DOWN_MASK) == 0) {
+                                && (fSrcUp2 & IS_LAVA_MASK) == 0
+                                && (fSrcUp2 & IS_BUBBLE_COLUMN_DOWN_MASK) == 0
+                                && ((fSrcUp2 & IS_WATER_MASK) != 0
+                                || pre.canWalkThrough(bsi, x, y + 2, z, srcUp2, fSrcUp2, assumeWater))) {
                             consumer.accept(x, y + 1, z, LADDER_UP_ONE_COST, ORD_PILLAR, DIR_VERTICAL);
                         } else {
                             double placeCost = 0.0;
@@ -414,7 +418,7 @@ public final class MoveExpander {
                         context, buf, bsi, pre, worldBorder, bsiKeys, bsiVals,
                         x, y, z, destX, destZ,
                         srcDown, srcDownBlock, fSrcDown, srcFeetBlock,
-                        srcDownClimbable, srcStandingOnBlock, srcOnSoulSand, srcOnMagma,
+                        srcDownClimbable, srcStandingOnBlock, srcFloatingInWater, srcOnSoulSand, srcOnMagma,
                         cDown, fCDown, cFeet, fCFeet, cHead, fCHead
                 );
                 if (travCost < COST_INF) {
@@ -482,15 +486,27 @@ public final class MoveExpander {
                                         }
                                         walk += context.jumpPenalty;
                                     }
-                                    double totalCost = walk + additionalPlacementCost + srcUp2MineNoFall;
-                                    if (totalCost < COST_INF) {
-                                        totalCost += MovementHelper.getMiningDurationTicksFast(context, buf, destX, y + 1, destZ, cHead, fCHead, false);
-                                        if (totalCost < COST_INF) {
-                                            BlockState destUp2 = bsi.getFast(destX, y + 2, destZ, bsiKeys, bsiVals);
-                                            int fDestUp2 = pre.flags(destUp2);
-                                            totalCost += MovementHelper.getMiningDurationTicksFast(context, buf, destX, y + 2, destZ, destUp2, fDestUp2, true);
+                                    double mine1 = srcUp2MineNoFall;
+                                    double mine2 = MovementHelper.getMiningDurationTicksFast(context, buf, destX, y + 1, destZ, cHead, fCHead, false);
+                                    if (mine2 < COST_INF) {
+                                        BlockState destUp2 = bsi.getFast(destX, y + 2, destZ, bsiKeys, bsiVals);
+                                        int fDestUp2 = pre.flags(destUp2);
+                                        double mine3 = MovementHelper.getMiningDurationTicksFast(context, buf, destX, y + 2, destZ, destUp2, fDestUp2, true);
+                                        if (mine3 < COST_INF) {
+                                            if (srcFloatingInWater) {
+                                                mine1 *= 5.0;
+                                                mine2 *= 5.0;
+                                                mine3 *= 5.0;
+                                            }
+                                            double totalCost = walk + additionalPlacementCost + context.additionalWalkOnCost(destX, y, destZ, cFeet) + mine1;
                                             if (totalCost < COST_INF) {
-                                                consumer.accept(destX, y + 1, destZ, totalCost, ORD_ASCEND[d], outDir);
+                                                totalCost += mine2;
+                                                if (totalCost < COST_INF) {
+                                                    totalCost += mine3;
+                                                    if (totalCost < COST_INF) {
+                                                        consumer.accept(destX, y + 1, destZ, totalCost, ORD_ASCEND[d], outDir);
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -508,7 +524,7 @@ public final class MoveExpander {
                     evalDescendOrFall(
                             context, buf, bsi, pre, bsiKeys, bsiVals,
                             x, y, z, destX, destZ, minY,
-                            srcOnSoulSand, cDown, fCDown, cFeet, fCFeet, cHead, fCHead,
+                            srcOnSoulSand, srcFloatingInWater, cDown, fCDown, cFeet, fCFeet, cHead, fCHead,
                             ORD_DESCEND[d], outDir, consumer
                     );
                 }
@@ -711,7 +727,7 @@ public final class MoveExpander {
 
             // 5b. Descending Cardinal Parkour (outer-gated once)
             if (parkourOuterOk && context.allowDescendingParkour) {
-                MutableMoveResult pRes = new MutableMoveResult();
+                MutableMoveResult pRes = buf.moveResult;
                 for (int d = 0; d < 4; d++) {
                     int xDiff = CARD_DX[d];
                     int zDiff = CARD_DZ[d];
@@ -731,7 +747,7 @@ public final class MoveExpander {
 
             // 5c. Diagonal Parkour (outer-gated once)
             if (parkourOuterOk && context.allowDiagonalParkour) {
-                MutableMoveResult pRes = new MutableMoveResult();
+                MutableMoveResult pRes = buf.moveResult;
                 for (int i = 0; i < 4; i++) {
                     int xDiff = DIAG_DX[i];
                     int zDiff = DIAG_DZ[i];
@@ -752,7 +768,7 @@ public final class MoveExpander {
 
         // 6. Wind-Charge Mobility (outer-gated once; zero overhead when allowWindCharge is false or empty)
         if (context.canUseWindCharge) {
-            MutableMoveResult wRes = new MutableMoveResult();
+            MutableMoveResult wRes = buf.moveResult;
             // 6a. Vertical ledge climbs (2..windChargeMaxClimbHeight)
             if (y + 2 <= context.maxY && y + 2 >= context.minY) {
                 for (int d = 0; d < 4; d++) {
@@ -804,7 +820,7 @@ public final class MoveExpander {
             BlockState[] bsiVals,
             int x, int y, int z, int destX, int destZ,
             BlockState srcDown, Block srcDownBlock, int fSrcDown, Block srcFeetBlock,
-            boolean srcDownClimbable, boolean srcStandingOnBlock, boolean srcOnSoulSand, boolean srcOnMagma,
+            boolean srcDownClimbable, boolean srcStandingOnBlock, boolean srcFloatingInWater, boolean srcOnSoulSand, boolean srcOnMagma,
             BlockState destOn, int fDestOn,
             BlockState pb1, int fPb1,
             BlockState pb0, int fPb0
@@ -828,6 +844,11 @@ public final class MoveExpander {
                 Block destOnBlock = destOn.getBlock();
                 if (destOnBlock == Blocks.SOUL_SAND) {
                     wc += (context.soulSandWalkCost - context.walkOneBlockCost) / 2;
+                } else if (context.allowWalkOnMagmaBlocks && destOnBlock == Blocks.MAGMA_BLOCK) {
+                    if (context.frostWalker == 0) {
+                        sneaking = true;
+                    }
+                    wc += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
                 } else if (frostWalker) {
                     // no penalty
                 } else if (destOnBlock == Blocks.WATER) {
@@ -842,6 +863,7 @@ public final class MoveExpander {
                     wc += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
                 }
             }
+            wc += context.additionalWalkOnCost(destX, y - 1, destZ, destOn);
             double hardness1 = MovementHelper.getMiningDurationTicksFast(context, buf, destX, y, destZ, pb1, fPb1, false);
             if (hardness1 >= COST_INF) {
                 return COST_INF;
@@ -856,7 +878,7 @@ public final class MoveExpander {
                 }
                 return wc;
             }
-            if (srcDownClimbable) {
+            if (srcDownClimbable || srcFloatingInWater) {
                 hardness1 *= 5.0;
                 hardness2 *= 5.0;
             }
@@ -886,6 +908,10 @@ public final class MoveExpander {
         if (hardness2 >= COST_INF) {
             return COST_INF;
         }
+        if (srcFloatingInWater) {
+            hardness1 *= 5.0;
+            hardness2 *= 5.0;
+        }
         double wc = throughWater ? context.waterWalkSpeed : context.walkOneBlockCost;
         if (hasSideOrDownPlaceOption(bsi, pre, worldBorder, bsiKeys, bsiVals, destX, y - 1, destZ, x, z)) {
             return wc + placeCost + hardness1 + hardness2;
@@ -912,7 +938,7 @@ public final class MoveExpander {
             long[] bsiKeys,
             BlockState[] bsiVals,
             int x, int y, int z, int destX, int destZ, int minY,
-            boolean srcOnSoulSand,
+            boolean srcOnSoulSand, boolean srcFloatingInWater,
             BlockState destDown, int fDestDown,
             BlockState destFeet, int fDestFeet,
             BlockState destHead, int fDestHead,
@@ -930,6 +956,12 @@ public final class MoveExpander {
         totalCost += MovementHelper.getMiningDurationTicksFast(context, buf, destX, y + 1, destZ, destHead, fDestHead, true);
         if (totalCost >= COST_INF) {
             return;
+        }
+        if (totalCost > 0.0 && srcFloatingInWater) {
+            totalCost *= 5.0;
+            if (totalCost >= COST_INF) {
+                return;
+            }
         }
 
         BlockState below = bsi.getFast(destX, y - 2, destZ, bsiKeys, bsiVals);
@@ -954,7 +986,8 @@ public final class MoveExpander {
         if (srcOnSoulSand) {
             walk *= context.soulSandWalkCost / context.walkOneBlockCost;
         }
-        totalCost += walk + Math.max(context.fallCost(1), context.centerAfterFallCost);
+        totalCost += walk + Math.max(context.fallCost(1), context.centerAfterFallCost)
+                + context.additionalWalkOnCost(destX, y - 2, destZ, below);
         if (totalCost < COST_INF) {
             consumer.accept(destX, y - 1, destZ, totalCost, moveOrd, outDir);
         }
@@ -1015,8 +1048,11 @@ public final class MoveExpander {
                 if (!pre.canWalkOn(bsi, destX, newY - 1, destZ, underWater, pre.flags(underWater), assumeWater)) {
                     return;
                 }
-                if (tentativeCost < COST_INF) {
-                    consumer.accept(destX, newY, destZ, tentativeCost, moveOrd, outDir);
+                double waterFallCost = tentativeCost
+                        + context.walkOnWaterOnePenalty
+                        + context.additionalWalkOnCost(destX, newY - 1, destZ, ontoBlock);
+                if (waterFallCost < COST_INF) {
+                    consumer.accept(destX, newY, destZ, waterFallCost, moveOrd, outDir);
                 }
                 return;
             }
@@ -1042,8 +1078,9 @@ public final class MoveExpander {
                 return;
             }
             if (reachedMinimum && unprotectedFallHeight <= context.maxFallHeightNoWater + 1) {
-                if (tentativeCost < COST_INF) {
-                    consumer.accept(destX, newY + 1, destZ, tentativeCost, moveOrd, outDir);
+                double solidFallCost = tentativeCost + context.additionalWalkOnCost(destX, newY, destZ, ontoBlock);
+                if (solidFallCost < COST_INF) {
+                    consumer.accept(destX, newY + 1, destZ, solidFallCost, moveOrd, outDir);
                 }
                 return;
             }
@@ -1054,7 +1091,8 @@ public final class MoveExpander {
                 BlockState placeIn = bsi.getFast(destX, newY + 1, destZ, bsiKeys, bsiVals);
                 if (pre.isReplaceable(bsi, destX, newY + 1, destZ, placeIn, pre.flags(placeIn))
                         && MlgHelper.canUseOnLanding(context.bestMlgStrategy, ontoBlock, unprotectedFallHeight, context.maxFallHeightBucket, context.maxFallHeightHayBale)) {
-                    double bucketCost = tentativeCost + context.placeBucketCost();
+                    double bucketCost = tentativeCost + context.placeBucketCost()
+                            + context.additionalWalkOnCost(destX, newY, destZ, ontoBlock);
                     if (bucketCost < COST_INF) {
                         consumer.accept(destX, newY + 1, destZ, bucketCost, moveOrd, outDir);
                     }
@@ -1161,11 +1199,35 @@ public final class MoveExpander {
             multiplier += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
         }
 
-        if ((!context.allowWalkOnMagmaBlocks && cuttingOver1.is(Blocks.MAGMA_BLOCK)) || (fCuttingOver1 & IS_LAVA_MASK) != 0) {
+        boolean corner1Walkable = pre.canWalkOn(bsi, x, y - 1, destZ, cuttingOver1, fCuttingOver1, assumeWater);
+        if ((!context.allowWalkOnMagmaBlocks && cuttingOver1.is(Blocks.MAGMA_BLOCK))
+                || (fCuttingOver1 & IS_LAVA_MASK) != 0) {
             return;
         }
-        if ((!context.allowWalkOnMagmaBlocks && cuttingOver2.is(Blocks.MAGMA_BLOCK)) || (fCuttingOver2 & IS_LAVA_MASK) != 0) {
+        if (!corner1Walkable) {
+            BlockState c1d2 = bsi.getFast(x, y - 2, destZ, bsiKeys, bsiVals);
+            if ((pre.flags(c1d2) & IS_LAVA_MASK) != 0) {
+                return;
+            }
+            BlockState c1d3 = bsi.getFast(x, y - 3, destZ, bsiKeys, bsiVals);
+            if ((pre.flags(c1d3) & IS_LAVA_MASK) != 0) {
+                return;
+            }
+        }
+        boolean corner2Walkable = pre.canWalkOn(bsi, destX, y - 1, z, cuttingOver2, fCuttingOver2, assumeWater);
+        if ((!context.allowWalkOnMagmaBlocks && cuttingOver2.is(Blocks.MAGMA_BLOCK))
+                || (fCuttingOver2 & IS_LAVA_MASK) != 0) {
             return;
+        }
+        if (!corner2Walkable) {
+            BlockState c2d2 = bsi.getFast(destX, y - 2, z, bsiKeys, bsiVals);
+            if ((pre.flags(c2d2) & IS_LAVA_MASK) != 0) {
+                return;
+            }
+            BlockState c2d3 = bsi.getFast(destX, y - 3, z, bsiKeys, bsiVals);
+            if ((pre.flags(c2d3) & IS_LAVA_MASK) != 0) {
+                return;
+            }
         }
 
         boolean water = false;
@@ -1201,7 +1263,9 @@ public final class MoveExpander {
                     || (!bTop && bMid && bLow)) {
                 return;
             }
-            double cost = multiplier * SQRT_2 + (context.canStepFullBlock ? 0.0 : JUMP_ONE_BLOCK_COST + context.jumpPenalty);
+            double cost = multiplier * SQRT_2
+                    + (context.canStepFullBlock ? 0.0 : JUMP_ONE_BLOCK_COST + context.jumpPenalty)
+                    + context.additionalWalkOnCost(destX, y, destZ, destWalkOn);
             if (cost < COST_INF) {
                 consumer.accept(destX, y + 1, destZ, cost, moveOrd, outDir);
             }
@@ -1237,6 +1301,24 @@ public final class MoveExpander {
         }
 
         if (blockedA || blockedB) {
+            if (blockedB && !corner1Walkable) {
+                if (!descend) {
+                    return;
+                }
+                BlockState c1d2 = bsi.getFast(x, y - 2, destZ, bsiKeys, bsiVals);
+                if (!pre.canWalkOn(bsi, x, y - 2, destZ, c1d2, pre.flags(c1d2), assumeWater)) {
+                    return;
+                }
+            }
+            if (blockedA && !corner2Walkable) {
+                if (!descend) {
+                    return;
+                }
+                BlockState c2d2 = bsi.getFast(destX, y - 2, z, bsiKeys, bsiVals);
+                if (!pre.canWalkOn(bsi, destX, y - 2, z, c2d2, pre.flags(c2d2), assumeWater)) {
+                    return;
+                }
+            }
             multiplier *= SQRT_2 - 0.001;
             if ((fSrcFeet & IS_CLIMBABLE_MASK) != 0) {
                 return;
@@ -1248,9 +1330,11 @@ public final class MoveExpander {
         double cost = multiplier * SQRT_2;
         int destY;
         if (descend) {
-            cost += Math.max(context.fallCost(1), context.centerAfterFallCost);
+            cost += Math.max(context.fallCost(1), context.centerAfterFallCost)
+                    + context.additionalWalkOnCost(destX, y - 2, destZ, bsi.getFast(destX, y - 2, destZ, bsiKeys, bsiVals));
             destY = y - 1;
         } else {
+            cost += context.additionalWalkOnCost(destX, y - 1, destZ, destWalkOn);
             destY = y;
         }
         if (cost < COST_INF) {
@@ -1290,7 +1374,7 @@ public final class MoveExpander {
                 if (i <= 3 && context.allowParkourAscend && context.canSprint
                         && pre.canWalkOn(bsi, destX, y, destZ, destInto, fDestInto, context.assumeWalkOnWater)
                         && checkOvershootSafetyFast(bsi, pre, bsiKeys, bsiVals, destX + xDiff, y + 1, destZ + zDiff)) {
-                    double cost = i * SPRINT_ONE_BLOCK_COST + context.jumpPenalty;
+                    double cost = i * context.sprintOneBlockCost + context.jumpPenalty;
                     if (cost < COST_INF && worldBorder.entirelyContains(destX, destZ)) {
                         consumer.accept(destX, y + 1, destZ, cost, moveOrd, outDir);
                     }
@@ -1304,7 +1388,7 @@ public final class MoveExpander {
             if ((landingOn.getBlock() != Blocks.FARMLAND && pre.canWalkOn(bsi, destX, y - 1, destZ, landingOn, fLandingOn, context.assumeWalkOnWater))
                     || (Math.min(16, context.frostWalker + 2) >= i && context.frostWalker != 0 && (fLandingOn & IS_FROST_WALKER_TARGET_MASK) != 0)) {
                 if (checkOvershootSafetyFast(bsi, pre, bsiKeys, bsiVals, destX + xDiff, y, destZ + zDiff)) {
-                    double cost = costFromJumpDistance(i) + context.jumpPenalty;
+                    double cost = costFromJumpDistance(context, i) + context.jumpPenalty;
                     if (cost < COST_INF && worldBorder.entirelyContains(destX, destZ)) {
                         consumer.accept(destX, y, destZ, cost, moveOrd, outDir);
                     }
@@ -1340,7 +1424,7 @@ public final class MoveExpander {
                 continue;
             }
             if (hasSideOrDownPlaceOption(bsi, pre, worldBorder, bsiKeys, bsiVals, destX, y - 1, destZ, destX - xDiff, destZ - zDiff)) {
-                double cost = costFromJumpDistance(i) + placeCost + context.jumpPenalty;
+                double cost = costFromJumpDistance(context, i) + placeCost + context.jumpPenalty;
                 if (cost < COST_INF && worldBorder.entirelyContains(destX, destZ)) {
                     consumer.accept(destX, y, destZ, cost, moveOrd, outDir);
                 }
@@ -1385,11 +1469,11 @@ public final class MoveExpander {
                 && (pre.flags(bsi.getFast(x, y + 1, z, bsiKeys, bsiVals)) & AVOID_WALKING_INTO_MASK) == 0;
     }
 
-    private static double costFromJumpDistance(int dist) {
+    private static double costFromJumpDistance(CalculationContext context, int dist) {
         return switch (dist) {
-            case 2 -> WALK_ONE_BLOCK_COST * 2;
-            case 3 -> WALK_ONE_BLOCK_COST * 3;
-            case 4 -> SPRINT_ONE_BLOCK_COST * 4;
+            case 2 -> context.walkOneBlockCost * 2;
+            case 3 -> context.walkOneBlockCost * 3;
+            case 4 -> context.sprintOneBlockCost * 4;
             default -> throw new IllegalStateException("Unexpected parkour jump distance: " + dist);
         };
     }

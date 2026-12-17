@@ -88,8 +88,7 @@ public class MacroCommand extends Command {
                 while (args.hasAny()) {
                     macroArgs.add(args.getString());
                 }
-                String expanded = MacroManager.expandBody(body, macroArgs);
-                cm.execute(expanded);
+                cm.executeMacro(name, macroArgs);
                 break;
             }
             default:

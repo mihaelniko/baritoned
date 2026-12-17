@@ -27,6 +27,7 @@ import baritone.api.command.exception.ICommandException;
 import baritone.api.command.helpers.TabCompleteHelper;
 import baritone.api.command.manager.ICommandManager;
 import baritone.api.command.registry.Registry;
+import baritone.api.utils.Helper;
 import baritone.api.utils.Pair;
 import baritone.command.argument.ArgConsumer;
 import baritone.command.argument.CommandArguments;
@@ -125,7 +126,7 @@ public class CommandManager implements ICommandManager {
      * with {@code set}/{@code add}) from having its macro body split at top-level {@code ;}/{@code &&}
      * before {@code MacroCommand} stores it.
      */
-    private static boolean isMacroDefinitionCommand(String raw) {
+    public static boolean isMacroDefinitionCommand(String raw) {
         String trimmed = stripLeadingWhitespace(raw);
         String[] parts = trimmed.split("\\s+", 3);
         if (parts.length < 3) {
@@ -150,32 +151,40 @@ public class CommandManager implements ICommandManager {
         }
         // Fallback to user-defined macro invocation with recursion protection
         String label = expanded.first();
-        String macroBody = macroManager.getMacro(label);
-        if (macroBody != null) {
-            int depth = macroDepth.get();
-            if (depth >= MAX_MACRO_DEPTH) {
-                if (baritone != null) {
-                    baritone.getCommandManager();
-                }
-                return false;
-            }
+        if (macroManager.hasMacro(label)) {
             List<String> argValues = new ArrayList<>(expanded.second().size());
             for (ICommandArgument arg : expanded.second()) {
                 argValues.add(arg.getValue());
             }
-            String expandedBody = MacroManager.expandBody(macroBody, argValues);
-            macroDepth.set(depth + 1);
-            try {
-                return this.execute(expandedBody);
-            } finally {
-                if (depth == 0) {
-                    macroDepth.remove();
-                } else {
-                    macroDepth.set(depth);
-                }
-            }
+            return executeMacro(label, argValues);
         }
         return false;
+    }
+
+    /**
+     * Executes a named macro with positional arguments under {@link #MAX_MACRO_DEPTH} recursion protection.
+     */
+    public boolean executeMacro(String name, List<String> argValues) {
+        String macroBody = macroManager.getMacro(name);
+        if (macroBody == null) {
+            return false;
+        }
+        int depth = macroDepth.get();
+        if (depth >= MAX_MACRO_DEPTH) {
+            Helper.HELPER.logDirect("Macro recursion limit (" + MAX_MACRO_DEPTH + ") exceeded for '" + name + "'");
+            return false;
+        }
+        String expandedBody = MacroManager.expandBody(macroBody, argValues);
+        macroDepth.set(depth + 1);
+        try {
+            return this.execute(expandedBody);
+        } finally {
+            if (depth == 0) {
+                macroDepth.remove();
+            } else {
+                macroDepth.set(depth);
+            }
+        }
     }
 
     @Override

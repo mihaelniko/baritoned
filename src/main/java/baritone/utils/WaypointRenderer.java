@@ -101,6 +101,14 @@ public final class WaypointRenderer {
         if (ctx.world() == null || ctx.player() == null) {
             return;
         }
+        IWorldData worldData = baritone.getWorldProvider().getCurrentWorld();
+        if (worldData == null || worldData.getWaypoints() == null) {
+            return;
+        }
+        Collection<IWaypoint> allWaypoints = worldData.getWaypoints().getAllWaypoints();
+        if (allWaypoints.isEmpty()) {
+            return;
+        }
         DimensionType thisDim = ctx.world().dimensionType();
         if (BaritoneAPI.getProvider().getPrimaryBaritone().getPlayerContext().world() == null) {
             return;
@@ -109,12 +117,8 @@ public final class WaypointRenderer {
         if (thisDim != primaryDim) {
             return;
         }
-        IWorldData worldData = baritone.getWorldProvider().getCurrentWorld();
-        if (worldData == null || worldData.getWaypoints() == null) {
-            return;
-        }
         List<IWaypoint> visible = filterVisible(
-                worldData.getWaypoints().getAllWaypoints(),
+                allWaypoints,
                 ctx.player().getX(),
                 ctx.player().getY(),
                 ctx.player().getZ(),

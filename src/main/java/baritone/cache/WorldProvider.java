@@ -45,13 +45,13 @@ public class WorldProvider implements IWorldProvider {
 
     private final Baritone baritone;
     private final IPlayerContext ctx;
-    private WorldData currentWorld;
+    private volatile WorldData currentWorld;
 
     /**
      * This lets us detect a broken load/unload hook.
      * @see #detectAndHandleBrokenLoading()
      */
-    private Level mcWorld;
+    private volatile Level mcWorld;
 
     public WorldProvider(Baritone baritone) {
         this.baritone = baritone;
@@ -60,7 +60,9 @@ public class WorldProvider implements IWorldProvider {
 
     @Override
     public final WorldData getCurrentWorld() {
-        this.detectAndHandleBrokenLoading();
+        if (ctx.minecraft() != null && ctx.minecraft().isSameThread()) {
+            this.detectAndHandleBrokenLoading();
+        }
         return this.currentWorld;
     }
 

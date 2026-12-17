@@ -249,8 +249,10 @@ public final class WeaponSelector {
         double effectiveHit = baseDamage + bonusDamage;
         double effectiveDps = effectiveHit * Math.min(attackSpeed, 4.0);
 
-        // Blend sustained DPS (70%) + single-hit burst (30%)
-        double score = effectiveDps * 0.70 + effectiveHit * 0.65;
+        // Blend sustained DPS (85%) + single-hit burst (40%) so fast knockback/sweep swords
+        // cleanly beat same-tier slow axes (e.g. Stone Sword 1.6/s vs Stone Axe 0.8/s = 25t cooldown!)
+        // while higher-tier axes still beat lower-tier swords (e.g. Diamond Axe > Stone Sword).
+        double score = effectiveDps * 0.85 + effectiveHit * 0.40;
 
         // Tactical enchantment & weapon class bonuses
         int knockback = getEnchantLevel(stack, Enchantments.KNOCKBACK);
@@ -266,9 +268,9 @@ public final class WeaponSelector {
         score += fireAspect * 1.25;
 
         if (isSword(stack)) {
-            score += 1.2; // fast reliable cooldown & natural sweep
+            score += 2.0; // fast 12.5t cooldown, reliable knockback lock, & natural sweep
             if (nearbyHostiles >= 2) {
-                score += 1.5 + sweeping * 1.4;
+                score += 3.5 + sweeping * 1.5; // AoE sweep + 2x swing speed dominates multi-mob packs over slow axes
             }
         } else if (isSpear(stack)) {
             score += 0.8; // extended lunge/pierce utility

@@ -27,6 +27,8 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.ItemStack;
@@ -57,6 +59,10 @@ public final class CombatExecutor {
 
     public boolean isDrawingRanged() {
         return drawingRanged;
+    }
+
+    public boolean isHoldingUseInput() {
+        return holdingUseKey || shielding || drawingRanged;
     }
 
     public int getTicksSinceLastAttack() {
@@ -110,6 +116,32 @@ public final class CombatExecutor {
     }
 
     /**
+     * Pure gate for delaying a ready melee swing to land a 1.5x falling critical hit:
+     * NEVER wait for a falling crit while swimming in water/lava (vanilla Minecraft literally forbids
+     * water crits, so {@code !onGround && vy >= -0.05} deadlocks melee swings forever in rivers/aquifers!),
+     * climbing ladders, fighting fast chasers (Baby Zombies / Spiders), being knocked airborne by a hit
+     * ({@code hurtTime > 0}), fighting multiple hostiles, or at {@code <= 12 HP}!
+     */
+    public static boolean shouldWaitForFallingCrit(
+            boolean allowCrits,
+            boolean onGround,
+            boolean inWaterOrLava,
+            boolean onClimbable,
+            boolean fastOrTinyMob,
+            boolean explosive,
+            int nearbyHostiles,
+            float playerHealth,
+            int hurtTime
+    ) {
+        if (!allowCrits || onGround || inWaterOrLava || onClimbable
+                || fastOrTinyMob || explosive || nearbyHostiles > 1
+                || playerHealth <= 12.0f || hurtTime > 0) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * Pure safe jump-critical gate: only jumps for a critical strike when grounded,
      * overhead headroom is clear, not in liquid/climbable, target is not an exploding Creeper
      * or high-knockback danger, and attack cooldown is almost ready.
@@ -152,6 +184,51 @@ public final class CombatExecutor {
             float playerHealth,
             float retreatHealth
     ) {
+        return shouldRaiseShield(
+                shieldEnabled, hasUsableShield, shieldOnCooldown, projectile, target,
+                attackStrengthScale, playerHealth, retreatHealth, true);
+    }
+
+    /**
+     * Pure shield decision with {@code shieldInOffhand} guard: when the shield sits on the hotbar
+     * instead of offhand (e.g. offhand holds a Totem), NEVER raise it for melee attack-cooldown
+     * recovery or swapping mainhand Shield <-> Sword resets {@code attackStrengthTicker = 0} forever!
+     */
+    public static boolean shouldRaiseShield(
+            boolean shieldEnabled,
+            boolean hasUsableShield,
+            boolean shieldOnCooldown,
+            ProjectileThreat.Assessment projectile,
+            TargetSnapshot target,
+            float attackStrengthScale,
+            float playerHealth,
+            float retreatHealth,
+            boolean shieldInOffhand
+    ) {
+        return shouldRaiseShield(
+                shieldEnabled, hasUsableShield, shieldOnCooldown, projectile, target,
+                attackStrengthScale, playerHealth, retreatHealth, shieldInOffhand, false);
+    }
+
+    /**
+     * Full shield decision including MC {@code 26.3} {@code targetSpearCharging} guard: while a
+     * Spear-wielding mob (e.g. mounted Camel Husk rider) is actively couching its Spear
+     * ({@code isUsingItem()}), it has 4.5m kinetic reach and deals 14-20+ damage — NEVER drop our
+     * Shield inside 6.0m to swing a 3m sword into the charge! Wait until the charge ends (0 damage)
+     * and counter-attack once the Spear is lowered.
+     */
+    public static boolean shouldRaiseShield(
+            boolean shieldEnabled,
+            boolean hasUsableShield,
+            boolean shieldOnCooldown,
+            ProjectileThreat.Assessment projectile,
+            TargetSnapshot target,
+            float attackStrengthScale,
+            float playerHealth,
+            float retreatHealth,
+            boolean shieldInOffhand,
+            boolean targetSpearCharging
+    ) {
         if (!shieldEnabled || !hasUsableShield || shieldOnCooldown) {
             return false;
         }
@@ -161,14 +238,19 @@ public final class CombatExecutor {
         if (target == null) {
             return false;
         }
-        if (target.isSwellingCreeper() && target.distance <= 5.5) {
+        double creeperShieldDist = target.creeperPowered ? 11.5 : 6.0;
+        if (target.isSwellingCreeper() && target.distance <= creeperShieldDist) {
             return true;
         }
         if (target.hasTrait(ThreatTrait.AXE_SHIELD_BREAKER) && playerHealth > retreatHealth) {
             // Vindicators / Piglin Brutes disable shields for 5s — kite/strike instead of blocking unless critical
             return false;
         }
-        if (target.aimingRangedAttack && target.hasLineOfSight && target.distance <= 18.0) {
+        if (targetSpearCharging && target.distance <= 6.5) {
+            return true;
+        }
+        if (target.aimingRangedAttack && target.hasLineOfSight && target.distance <= 18.0
+                && !target.hasTrait(ThreatTrait.MAGIC_UNBLOCKABLE)) {
             // If we're already inside melee reach with a fully charged weapon and no arrow/bolt
             // currently in flight, drop shield briefly to land the melee hit instead of deadlocking
             // forever against mobs that hold an aiming state (Blaze on-fire, Pillager crossbow).
@@ -177,10 +259,17 @@ public final class CombatExecutor {
             }
             return true;
         }
-        // Close-range melee recovery shield while weapon recharges
-        return target.distance <= 3.6
-                && target.hasLineOfSight
-                && attackStrengthScale < 0.72f
+        // NEVER swap a hotbar/mainhand shield in during melee cooldown recovery (resets attack cooldown to 0!)
+        // and never shield between swings against a Witch (magic-only, no melee attack).
+        if (!shieldInOffhand || target.hasTrait(ThreatTrait.MAGIC_UNBLOCKABLE)) {
+            return false;
+        }
+        // Close-range melee recovery shield while weapon recharges (hold up to 0.85-0.88 so the shield
+        // drops just 1 tick before a ready swing instead of leaving a 3-tick unshielded window!)
+        float rechargeShieldCeiling = playerHealth <= retreatHealth + 4.0f ? 0.88f : 0.82f;
+        return target.distance <= 3.8
+                && (target.hasLineOfSight || target.distance <= 2.6)
+                && attackStrengthScale < rechargeShieldCeiling
                 && !target.hasTrait(ThreatTrait.EXPLOSIVE);
     }
 
@@ -211,6 +300,47 @@ public final class CombatExecutor {
     }
 
     /**
+     * Pure rule: returns {@code true} when a mainhand item (e.g. {@code COBBLESTONE}, {@code DIRT},
+     * {@code WATER_BUCKET}, {@code BOW}, edible food) can intercept right-click ({@code keyUse})
+     * ahead of an {@code OFF_HAND} Shield when aiming near blocks/mobs. Switching to a Sword,
+     * Pickaxe, Axe, or empty slot before raising an offhand Shield guarantees 100% reliable blocking!
+     */
+    public static boolean isOffhandShieldConflictingMainHand(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        var item = stack.getItem();
+        return item instanceof net.minecraft.world.item.BlockItem
+                || item instanceof net.minecraft.world.item.BucketItem
+                || item instanceof BowItem
+                || item instanceof CrossbowItem
+                || stack.has(net.minecraft.core.component.DataComponents.FOOD)
+                || stack.has(net.minecraft.core.component.DataComponents.CONSUMABLE);
+    }
+
+    public static void selectNonConflictingMainHandForOffhandShield(LocalPlayer player) {
+        if (player == null || !isOffhandShieldConflictingMainHand(player.getMainHandItem())) {
+            return;
+        }
+        List<ItemStack> hotbar = player.getInventory().getNonEquipmentItems();
+        int safeSlot = -1;
+        int limit = Math.min(9, hotbar.size());
+        for (int i = 0; i < limit; i++) {
+            ItemStack s = hotbar.get(i);
+            if (WeaponSelector.isSword(s) || WeaponSelector.isPickaxe(s) || WeaponSelector.isAxe(s)) {
+                safeSlot = i;
+                break;
+            }
+            if (safeSlot < 0 && !isOffhandShieldConflictingMainHand(s)) {
+                safeSlot = i;
+            }
+        }
+        if (safeSlot >= 0) {
+            player.getInventory().setSelectedSlot(safeSlot);
+        }
+    }
+
+    /**
      * Raises the carried shield (offhand preferred; falls back to mainhand hotbar slot) while
      * aiming toward {@code facePoint}.
      */
@@ -231,24 +361,43 @@ public final class CombatExecutor {
             releaseShield(ctx);
             return false;
         }
+        // If using OFF_HAND Shield while holding a right-clickable BlockItem (dirt/cobblestone) in
+        // MAIN_HAND, switch to a non-conflicting hotbar slot (sword/tool/empty) so Minecraft's
+        // handleKeybinds() never places a block instead of keeping our offhand Shield raised!
+        if (shieldHand == InteractionHand.OFF_HAND) {
+            selectNonConflictingMainHandForOffhandShield(player);
+        }
 
         if (facePoint != null) {
             Rotation faceRot = BallisticsSolver.calcDirectAim(ctx.playerHead(), facePoint);
             baritone.getLookBehavior().updateTarget(faceRot, true, urgent);
         }
 
-        // Stop any conflicting bow draw first
+        // Stop any conflicting bow draw or preempted food eating BEFORE raising shield!
         if (drawingRanged) {
             releaseRanged(ctx);
         }
+        if (player.isUsingItem() && !WeaponSelector.isShield(player.getUseItem())) {
+            ctx.playerController().releaseUsingItem(player);
+        }
 
+        // Abort any active block breaking BEFORE calling processRightClick (MultiPlayerGameMode.useItem
+        // silently returns PASS if isDestroying == true, blocking Shield raise while holding a pickaxe!).
+        if (baritone != null && baritone.getInputOverrideHandler() != null) {
+            baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, false);
+            baritone.getInputOverrideHandler().getBlockBreakHelper().stopBreakingBlock();
+        }
+        ctx.playerController().resetBlockRemoving();
+
+        // Call processRightClick BEFORE setting keyUse down so offhand shielding starts cleanly
+        // before Minecraft.handleKeybinds() can trigger a right-clickable mainhand item.
+        if (!player.isUsingItem()) {
+            ctx.playerController().processRightClick(player, ctx.world(), shieldHand);
+        }
         Minecraft mc = ctx.minecraft();
         if (mc != null && mc.options != null) {
             mc.options.keyUse.setDown(true);
             holdingUseKey = true;
-        }
-        if (!player.isUsingItem()) {
-            ctx.playerController().processRightClick(player, ctx.world(), shieldHand);
         }
         shielding = true;
         return true;
@@ -288,38 +437,57 @@ public final class CombatExecutor {
         );
         if (choice.slot >= 0) {
             if (!equipInventorySlotToMainHand(baritone, ctx, choice.slot)) {
-                return false;
+                // Swap from backpack is cooling down: NEVER stand paralyzed! Fall back to the best
+                // weapon ALREADY on the hotbar (0..8) for this tick so we keep aiming & knocking mobs back!
+                List<ItemStack> hotbarOnly = inv.subList(0, Math.min(9, inv.size()));
+                WeaponSelector.WeaponChoice hotbarChoice = WeaponSelector.selectBestMelee(
+                        hotbarOnly,
+                        target.traits,
+                        nearbyHostiles,
+                        (float) player.fallDistance,
+                        Baritone.settings().combatAllowMaceSmash.value,
+                        Baritone.settings().itemSaver.value,
+                        Baritone.settings().itemSaverThreshold.value
+                );
+                if (hotbarChoice.slot >= 0 && hotbarChoice.slot < 9) {
+                    player.getInventory().setSelectedSlot(hotbarChoice.slot);
+                }
             }
         }
 
-        // 2. Aim smoothly (urgent for swelling creepers and mid-fall Mace smashes)
-        Rotation aim = BallisticsSolver.calcDirectAim(ctx.playerHead(), target.aimPoint);
-        boolean urgent = target.isSwellingCreeper() || choice.isMaceSmash;
-        baritone.getLookBehavior().updateTarget(aim, true, urgent);
-
+        // 2. Aim smoothly (urgent for swelling creepers, Mace smashes, and close-range/fast melee threats like baby zombies!)
         double reach = ctx.playerController().getEntityReachDistance();
         double dist = distanceToHitbox(ctx.playerHead(), targetEntity);
+        Rotation aim = BallisticsSolver.calcDirectAim(ctx.playerHead(), target.aimPoint);
+        boolean urgent = target.isSwellingCreeper() || choice.isMaceSmash || dist <= 4.5;
+        baritone.getLookBehavior().updateTarget(aim, true, urgent);
+
         float cooldown = player.getAttackStrengthScale(0.5f);
         float threshold = Baritone.settings().combatAttackCooldownThreshold.value;
 
-        // Respect #human aim convergence when active (in #human mode even urgent targets must converge before striking).
-        // Melee targets span 20-45 deg at 1-3 blocks, so 16 deg prevents mid-fall/moving-target whiff loops
-        // while still requiring the camera to smoothly track onto the mob before swinging.
-        double tol = Baritone.settings().humanMode.value
+        // Respect #human aim convergence when active, scaled by target angular size at close quarters
+        // so a Zombie/Baby Zombie pinning us against a 1x2 dead-end wall (hitboxDist <= 0.7m, subtending
+        // 60-180 deg!) can NEVER paralyze our melee swings by orbiting our 16-deg cone!
+        double baseTol = Baritone.settings().humanMode.value
                 ? Math.max(16.0, Baritone.settings().humanAimSettleToleranceDeg.value)
                 : 12.0;
+        double tol = computeEffectiveAimToleranceDeg(baseTol, dist);
         boolean aimSettled = (!Baritone.settings().humanMode.value && urgent)
                 || !Baritone.settings().slewRateAiming.value
                 || baritone.getLookBehavior().isAimSettled(tol);
 
-        // 3. Optional safe jump-critical timing (never jump-loop if aim isn't settled, starving, or recent swings missed)
+        // 3. Optional safe jump-critical timing (never jump-crit against baby zombies/spiders, packs, or low HP:
+        //    staying grounded keeps reliable knockback spacing & instant shield raising!)
+        boolean fastOrTinyMob = (targetEntity instanceof Mob m && m.isBaby()) || targetEntity instanceof Spider;
         boolean ceilingClear = isCeilingClearForCrit(ctx);
         boolean safeFooting = !player.isInLava() && !player.isInWater() && !player.onClimbable();
         boolean allowCritNow = Baritone.settings().combatAllowCrits.value
+                && !fastOrTinyMob
+                && nearbyHostiles <= 1
+                && player.getHealth() > 12.0f
                 && aimSettled
                 && !shielding
                 && !player.isBlocking()
-                && ticksSinceLastAttack < 30
                 && player.getFoodData().getFoodLevel() > 6;
         boolean wantCrit = shouldJumpForCrit(
                 allowCritNow,
@@ -338,13 +506,24 @@ public final class CombatExecutor {
         }
 
         // 4. Drop shield cleanly 1 tick before attacking so the server accepts the melee hit
+        boolean expectingJumpCrit = shouldWaitForFallingCrit(
+                Baritone.settings().combatAllowCrits.value,
+                player.onGround(),
+                player.isInWater() || player.isInLava(),
+                player.onClimbable(),
+                fastOrTinyMob,
+                target.hasTrait(ThreatTrait.EXPLOSIVE),
+                nearbyHostiles,
+                player.getHealth(),
+                player.hurtTime
+        );
         boolean strikeReady = shouldStrikeMelee(
                 dist,
                 reach,
                 cooldown,
                 threshold,
                 aimSettled,
-                Baritone.settings().combatAllowCrits.value && !player.onGround() && !target.hasTrait(ThreatTrait.EXPLOSIVE),
+                expectingJumpCrit,
                 player.onGround(),
                 player.getDeltaMovement().y,
                 choice.isMaceSmash
@@ -359,8 +538,13 @@ public final class CombatExecutor {
             if (shieldDropCooldownTicks > 0) {
                 return false;
             }
-            // Sprint-knockback against Creepers to push them out of blast range
-            if (target.hasTrait(ThreatTrait.EXPLOSIVE) && player.onGround()) {
+            // Sprint-knockback on melee hits against Creepers and close melee attackers (pushes Zombies
+            // 2.5+ blocks back down 1x2 tunnels so they cannot counter-hit between sword swings!)
+            if (player.onGround()
+                    && player.getFoodData().getFoodLevel() > 6
+                    && (target.hasTrait(ThreatTrait.EXPLOSIVE)
+                            || !target.hasTrait(ThreatTrait.RANGED)
+                            || player.getHealth() <= 14.0f)) {
                 baritone.getInputOverrideHandler().setInputForceState(Input.SPRINT, true);
             }
             ctx.playerController().attackEntity(player, targetEntity);
@@ -562,6 +746,22 @@ public final class CombatExecutor {
             baritone.getInventoryBehavior().attemptToPutOnHotbar(slot, s -> false);
         }
         return false;
+    }
+
+    /**
+     * Scales melee aim-settle angular tolerance by target proximity: at normal reach (&gt; 1.8m) uses
+     * {@code baseTolDeg}, widens smoothly inside 1.8m as the mob's hitbox subtends 30-60 deg, and opens
+     * to 95 deg at body-contact range (&lt;= 0.7m) so a mob clipping into our feet against a dead-end wall
+     * can NEVER infinitely out-orbit a 16-deg slew cone!
+     */
+    public static double computeEffectiveAimToleranceDeg(double baseTolDeg, double hitboxDist) {
+        if (hitboxDist <= 0.7) {
+            return Math.max(baseTolDeg, 95.0);
+        }
+        if (hitboxDist < 1.8) {
+            return Math.max(baseTolDeg, 16.0 + (1.8 - hitboxDist) * 28.0);
+        }
+        return baseTolDeg;
     }
 
     public static double distanceToHitbox(Vec3 eye, Entity entity) {

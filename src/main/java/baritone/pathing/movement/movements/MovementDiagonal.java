@@ -176,11 +176,21 @@ public class MovementDiagonal extends Movement {
             multiplier += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
         }
         BlockState cuttingOver1 = context.get(x, y - 1, destZ);
-        if ((!context.allowWalkOnMagmaBlocks && cuttingOver1.is(Blocks.MAGMA_BLOCK)) || MovementHelper.isLava(cuttingOver1)) {
+        boolean corner1Walkable = MovementHelper.canWalkOn(context, x, y - 1, destZ, cuttingOver1);
+        if ((!context.allowWalkOnMagmaBlocks && cuttingOver1.is(Blocks.MAGMA_BLOCK))
+                || MovementHelper.isLava(cuttingOver1)
+                || (!corner1Walkable
+                && (MovementHelper.isLava(context.get(x, y - 2, destZ))
+                || MovementHelper.isLava(context.get(x, y - 3, destZ))))) {
             return;
         }
         BlockState cuttingOver2 = context.get(destX, y - 1, z);
-        if ((!context.allowWalkOnMagmaBlocks && cuttingOver2.is(Blocks.MAGMA_BLOCK)) || MovementHelper.isLava(cuttingOver2)) {
+        boolean corner2Walkable = MovementHelper.canWalkOn(context, destX, y - 1, z, cuttingOver2);
+        if ((!context.allowWalkOnMagmaBlocks && cuttingOver2.is(Blocks.MAGMA_BLOCK))
+                || MovementHelper.isLava(cuttingOver2)
+                || (!corner2Walkable
+                && (MovementHelper.isLava(context.get(destX, y - 2, z))
+                || MovementHelper.isLava(context.get(destX, y - 3, z))))) {
             return;
         }
         boolean water = false;
@@ -215,7 +225,9 @@ public class MovementDiagonal extends Movement {
                     || (!BTop && BMid && BLow)) { // head bonk B
                 return;
             }
-            res.cost = multiplier * SQRT_2 + (context.canStepFullBlock ? 0.0 : JUMP_ONE_BLOCK_COST + context.jumpPenalty);
+            res.cost = multiplier * SQRT_2
+                    + (context.canStepFullBlock ? 0.0 : JUMP_ONE_BLOCK_COST + context.jumpPenalty)
+                    + context.additionalWalkOnCost(destX, y, destZ, destWalkOn);
             res.x = destX;
             res.z = destZ;
             res.y = y + 1;
@@ -253,6 +265,15 @@ public class MovementDiagonal extends Movement {
             return;
         }
         if (blockedA || blockedB) {
+            // Never edge around a solid corner through an open corner with no solid floor underneath
+            // (cliff ledge / ravine / lava sea drop): edging swings the player's hitbox directly over
+            // the open corner and plunges them off the ledge!
+            if (blockedB && !corner1Walkable && !(descend && MovementHelper.canWalkOn(context, x, y - 2, destZ))) {
+                return;
+            }
+            if (blockedA && !corner2Walkable && !(descend && MovementHelper.canWalkOn(context, destX, y - 2, z))) {
+                return;
+            }
             multiplier *= SQRT_2 - 0.001; // TODO tune
             if (MovementHelper.isClimbable(startIn)) {
                 // edging around doesn't work if doing so would climb a ladder or vine instead of moving sideways
@@ -269,9 +290,11 @@ public class MovementDiagonal extends Movement {
         }
         res.cost = multiplier * SQRT_2;
         if (descend) {
-            res.cost += Math.max(context.fallCost(1), context.centerAfterFallCost);
+            res.cost += Math.max(context.fallCost(1), context.centerAfterFallCost)
+                    + context.additionalWalkOnCost(destX, y - 2, destZ, context.get(destX, y - 2, destZ));
             res.y = y - 1;
         } else {
+            res.cost += context.additionalWalkOnCost(destX, y - 1, destZ, destWalkOn);
             res.y = y;
         }
         res.x = destX;
@@ -318,13 +341,37 @@ public class MovementDiagonal extends Movement {
         if (sprint()) {
             state.setInput(Input.SPRINT, true);
         }
-        state.setInput(Input.SNEAK, Baritone.settings().allowWalkOnMagmaBlocks.value && MovementHelper.steppingOnBlocks(ctx).stream().anyMatch(block -> ctx.world().getBlockState(block).is(Blocks.MAGMA_BLOCK)) && !MovementHelper.hasFrostWalker(ctx));
+        boolean magmaSneak = MovementHelper.steppingOnBlocks(ctx).stream().anyMatch(block -> ctx.world().getBlockState(block).is(Blocks.MAGMA_BLOCK))
+                && !MovementHelper.hasFrostWalker(ctx);
+        boolean ledgeSneak = false;
+        if (dest.y == src.y && ctx.player().onGround() && !ctx.player().isInWater()) {
+            BlockState destBelow = BlockStateInterface.get(ctx, dest.below());
+            boolean destSolid = !MovementHelper.isLiquid(destBelow) && MovementHelper.canWalkOn(ctx, dest.below(), destBelow);
+            BlockPos c1 = new BetterBlockPos(src.x, src.y - 1, dest.z);
+            BlockPos c2 = new BetterBlockPos(dest.x, src.y - 1, src.z);
+            boolean hasSolidCorner = (!MovementHelper.isLiquid(ctx, c1) && MovementHelper.canWalkOn(ctx, c1))
+                    || (!MovementHelper.isLiquid(ctx, c2) && MovementHelper.canWalkOn(ctx, c2));
+            if (destSolid && hasSolidCorner) {
+                boolean deepDrop = MovementHelper.hasDeepDropNeighbor(ctx, ctx.playerFeet(), 4)
+                        || MovementHelper.hasDeepDropNeighbor(ctx, dest, 4);
+                ledgeSneak = MovementHelper.shouldSneakOnLedge(true, false, deepDrop, false, deepDrop);
+            }
+        }
+        state.setInput(Input.SNEAK, magmaSneak || ledgeSneak);
+        if (ledgeSneak) {
+            state.setInput(Input.SPRINT, false);
+        }
         MovementHelper.moveTowards(ctx, state, dest);
         return state;
     }
 
     private boolean sprint() {
         if (MovementHelper.isLiquid(ctx, ctx.playerFeet()) && !Baritone.settings().sprintInWater.value) {
+            return false;
+        }
+        if (ctx.player().onGround()
+                && (MovementHelper.hasExposedDropNeighbor(ctx, ctx.playerFeet())
+                || MovementHelper.hasExposedDropNeighbor(ctx, dest))) {
             return false;
         }
         for (int i = 0; i < 4; i++) {
@@ -337,7 +384,10 @@ public class MovementDiagonal extends Movement {
 
     @Override
     protected boolean prepared(MovementState state) {
-        return true;
+        if (state.getStatus() == MovementStatus.WAITING) {
+            return true;
+        }
+        return clearSelfSnaggingHazard(state);
     }
 
     @Override
@@ -357,8 +407,8 @@ public class MovementDiagonal extends Movement {
 
     @Override
     public List<BlockPos> toWalkInto(BlockStateInterface bsi) {
-        if (toWalkIntoCached == null) {
-            toWalkIntoCached = new ArrayList<>();
+        if (toWalkIntoCached != null) {
+            return toWalkIntoCached;
         }
         List<BlockPos> result = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
@@ -367,7 +417,7 @@ public class MovementDiagonal extends Movement {
             }
         }
         toWalkIntoCached = result;
-        return toWalkIntoCached;
+        return result;
     }
 
     /**

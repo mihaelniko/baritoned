@@ -36,6 +36,12 @@ import java.util.Optional;
 
 public final class LookBehavior extends Behavior implements ILookBehavior {
 
+    private static final int SLEW_RESET_GRACE_TICKS = 3;
+    private static final float LEVEL_PITCH_MIN = -12.0f;
+    private static final float LEVEL_PITCH_MAX = 14.0f;
+    private static final float LEVEL_PITCH_TARGET_FROM_UP = -6.0f;
+    private static final float LEVEL_PITCH_TARGET_FROM_DOWN = 6.0f;
+
     /**
      * The current look target, may be {@code null}.
      */
@@ -53,12 +59,23 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
      */
     private Rotation prevRotation;
 
+    /**
+     * Saved user camera angle before a temporary CLIENT-mode blockInteract under freeLook=true,
+     * so finishing a block break/place restores the user's free-look angle instead of stranding
+     * the camera staring straight up or down.
+     */
+    private Rotation savedFreeLookRotation;
+    private Rotation lastWrittenClientRotation;
+
     private final AimProcessor processor;
     private final SlewRateController slewController;
     private final HumanGlanceController glanceController;
     private Rotation resolvedTickRotation;
+    private Rotation resolvedMoveRotation;
     private Rotation lastSlewedRotation;
     private long lookTickCounter;
+    private long targetSetTick = Long.MIN_VALUE;
+    private int nullTargetTicks;
 
     private final Deque<Float> smoothYawBuffer;
     private final Deque<Float> smoothPitchBuffer;
@@ -77,10 +94,35 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         updateTarget(rotation, blockInteract, false);
     }
 
+    /**
+     * Pure same-tick urgent-aim guard: prevents non-urgent pathing {@code Movement} calls (e.g.
+     * {@code MovementAscend} / {@code MovementTraverse} finishing a mid-jump step on
+     * {@code safeToCancel == false}) from overwriting an urgent combat/safety Shield, MLG, or
+     * deflect aim set earlier during {@code preTick()} on the exact same game tick!
+     */
+    public static boolean shouldPreserveSameTickUrgentTarget(
+            boolean existingUrgent,
+            long existingSetTick,
+            long currentTick,
+            boolean incomingUrgent
+    ) {
+        return existingUrgent && existingSetTick == currentTick && !incomingUrgent;
+    }
+
     @Override
     public void updateTarget(Rotation rotation, boolean blockInteract, boolean urgent) {
-        this.target = new Target(rotation, Target.Mode.resolve(ctx, blockInteract), urgent, blockInteract);
+        if (rotation == null || !Float.isFinite(rotation.getYaw()) || !Float.isFinite(rotation.getPitch())) {
+            return;
+        }
+        if (this.target != null
+                && shouldPreserveSameTickUrgentTarget(this.target.urgent, this.targetSetTick, this.lookTickCounter, urgent)) {
+            return;
+        }
+        this.target = new Target(rotation.clamp(), Target.Mode.resolve(ctx, blockInteract, urgent), urgent, blockInteract);
+        this.targetSetTick = this.lookTickCounter;
         this.resolvedTickRotation = null;
+        this.resolvedMoveRotation = null;
+        this.nullTargetTicks = 0;
     }
 
     /**
@@ -143,24 +185,100 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         return Math.hypot(dYaw, dPitch) <= Math.max(0.0, toleranceDeg);
     }
 
+    private boolean canApplyIdleGlance(Settings settings) {
+        if (!settings.humanMode.value
+                || !settings.humanIdleGlances.value
+                || !settings.slewRateAiming.value
+                || this.target.urgent
+                || this.target.blockInteract) {
+            return false;
+        }
+        if (ctx.player() == null) {
+            return false;
+        }
+        return !ctx.player().isFallFlying()
+                && !ctx.player().isSwimming()
+                && !ctx.player().isPassenger();
+    }
+
+    private boolean isNeutralTravelPitch(Rotation desired, Rotation current) {
+        if (this.target.blockInteract || this.target.urgent) {
+            return false;
+        }
+        if (ctx.player() != null && (ctx.player().isFallFlying() || ctx.player().isSwimming() || ctx.player().isPassenger())) {
+            return false;
+        }
+        return Math.abs(desired.getPitch() - current.getPitch()) < 1e-3f
+                || (ctx.player() != null && Math.abs(desired.getPitch() - ctx.player().getXRot()) < 1e-3f);
+    }
+
+    private Rotation applySmoothHorizonRecovery(Rotation desired, Rotation current) {
+        if (!isNeutralTravelPitch(desired, current)) {
+            return desired;
+        }
+        float p = current.getPitch();
+        if (p < LEVEL_PITCH_MIN) {
+            return desired.withPitch(LEVEL_PITCH_TARGET_FROM_UP);
+        }
+        if (p > LEVEL_PITCH_MAX) {
+            return desired.withPitch(LEVEL_PITCH_TARGET_FROM_DOWN);
+        }
+        return desired;
+    }
+
+    /**
+     * Resolves the movement/travel rotation for this tick (without idle visual glance offsets so
+     * curiosity glances never push the player off bridges, ledges, or parkour jumps).
+     */
+    private Rotation resolveMoveRotation() {
+        if (this.resolvedMoveRotation != null) {
+            return this.resolvedMoveRotation;
+        }
+        Rotation desired = this.target.rotation;
+        Settings settings = Baritone.settings();
+        Rotation current = currentAimRotation();
+        if (settings.slewRateAiming.value && !(this.target.urgent && settings.slewUrgentBypass.value && !settings.humanMode.value)) {
+            Rotation travelDesired = applySmoothHorizonRecovery(desired, current);
+            double[] bounds = resolveEffectiveSlewBounds(
+                    settings.humanMode.value,
+                    this.target.urgent,
+                    settings.slewMaxYawDegPerTick.value,
+                    settings.slewMaxPitchDegPerTick.value,
+                    settings.slewMaxAccelDegPerTickSq.value
+            );
+            // Fork slew state so computing travel heading never double-advances slew velocity
+            Rotation stepped = this.slewController.fork().step(current, travelDesired, bounds[0], bounds[1], bounds[2]);
+            this.resolvedMoveRotation = stepped;
+        } else {
+            this.resolvedMoveRotation = desired;
+        }
+        return this.resolvedMoveRotation;
+    }
+
     private Rotation resolveTargetRotation() {
         if (this.resolvedTickRotation != null) {
             return this.resolvedTickRotation;
         }
         Rotation desired = this.target.rotation;
         Settings settings = Baritone.settings();
-        boolean allowGlance = settings.humanMode.value
-                && settings.humanIdleGlances.value
-                && settings.slewRateAiming.value
-                && !this.target.urgent
-                && !this.target.blockInteract;
-        desired = this.glanceController.applyGlance(desired, this.lookTickCounter, allowGlance);
+        Rotation current = currentAimRotation();
+        boolean allowGlance = canApplyIdleGlance(settings);
+        boolean isGlancingNow = false;
+
         if (settings.slewRateAiming.value) {
+            // Pull pitch smoothly back toward horizon during normal walking before applying glance or slew
+            desired = applySmoothHorizonRecovery(desired, current);
+            if (allowGlance) {
+                desired = this.glanceController.applyGlance(desired, this.lookTickCounter, true);
+                isGlancingNow = this.glanceController.isGlancing(this.lookTickCounter);
+            } else {
+                this.glanceController.applyGlance(desired, this.lookTickCounter, false);
+            }
+
             if (this.target.urgent && settings.slewUrgentBypass.value && !settings.humanMode.value) {
                 this.slewController.reset();
                 this.lastSlewedRotation = desired;
             } else {
-                Rotation current = currentAimRotation();
                 double[] bounds = resolveEffectiveSlewBounds(
                         settings.humanMode.value,
                         this.target.urgent,
@@ -177,11 +295,24 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                 );
                 this.lastSlewedRotation = desired;
             }
-        } else {
-            this.slewController.reset();
-            this.lastSlewedRotation = null;
+            // Quantize cleanly to mouse GCD without injecting unfiltered per-tick white noise on top of slew
+            Rotation quantized = this.processor.quantizeOnly(current, desired);
+            this.lastSlewedRotation = quantized;
+            this.resolvedTickRotation = quantized;
+            if (!isGlancingNow) {
+                this.resolvedMoveRotation = quantized;
+            }
+            return this.resolvedTickRotation;
         }
-        this.resolvedTickRotation = this.processor.peekRotation(desired);
+
+        this.glanceController.applyGlance(desired, this.lookTickCounter, false);
+        this.slewController.reset();
+        this.lastSlewedRotation = null;
+        // During blockInteract, suppress randomLooking113 jitter so the crosshair stays rock-steady on blocks
+        this.resolvedTickRotation = this.target.blockInteract
+                ? this.processor.quantizeOnly(ctx.playerRotations(), desired)
+                : this.processor.peekRotation(desired);
+        this.resolvedMoveRotation = this.resolvedTickRotation;
         return this.resolvedTickRotation;
     }
 
@@ -203,11 +334,15 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
         if (this.target == null) {
             if (event.getState() == EventState.POST) {
-                this.slewController.reset();
-                this.lastSlewedRotation = null;
-                this.smoothYawBuffer.clear();
-                this.smoothPitchBuffer.clear();
+                maybeRestoreFreeLookAfterInteract();
+                if (++this.nullTargetTicks > SLEW_RESET_GRACE_TICKS) {
+                    this.slewController.reset();
+                    this.lastSlewedRotation = null;
+                    this.smoothYawBuffer.clear();
+                    this.smoothPitchBuffer.clear();
+                }
                 this.resolvedTickRotation = null;
+                this.resolvedMoveRotation = null;
             }
             return;
         }
@@ -215,14 +350,37 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         switch (event.getState()) {
             case PRE: {
                 if (this.target.mode == Target.Mode.NONE) {
+                    maybeRestoreFreeLookAfterInteract();
                     // Just return for PRE, we still want to set target to null on POST
                     return;
                 }
 
-                this.prevRotation = new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
+                // If transitioning from freeLook SERVER/NONE into temporary CLIENT blockInteract,
+                // save the user's camera angle so we restore it once blockInteract finishes.
+                if (this.target.mode == Target.Mode.CLIENT
+                        && this.target.blockInteract
+                        && Baritone.settings().freeLook.value
+                        && !Baritone.settings().blockFreeLook.value
+                        && !Baritone.settings().humanMode.value
+                        && ctx.player() != null
+                        && !ctx.player().isFallFlying()) {
+                    if (this.savedFreeLookRotation == null) {
+                        this.savedFreeLookRotation = new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
+                    }
+                } else if (this.target.mode == Target.Mode.SERVER) {
+                    maybeRestoreFreeLookAfterInteract();
+                }
+
+                // Preserve earlier prevRotation captured by applyRidingRotation() before entity ticks
+                if (this.prevRotation == null) {
+                    this.prevRotation = new Rotation(ctx.player().getYRot(), ctx.player().getXRot());
+                }
                 final Rotation actual = resolveTargetRotation();
                 ctx.player().setYRot(actual.getYaw());
                 ctx.player().setXRot(actual.getPitch());
+                if (this.target.mode == Target.Mode.CLIENT) {
+                    this.lastWrittenClientRotation = actual;
+                }
                 break;
             }
             case POST: {
@@ -244,10 +402,11 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                     } else if (ctx.player().isFallFlying()
                             ? Baritone.settings().elytraSmoothLook.value
                             : (Baritone.settings().smoothLook.value && !Baritone.settings().slewRateAiming.value)) {
-                        // When slewRateAiming is active in CLIENT mode, SlewRateController already provides
-                        // smooth acceleration-bounded yaw & pitch in lockstep with the server; overwriting
-                        // yRot with a lagging box-average buffer would desync client crosshair & server aim.
-                        ctx.player().setYRot(averageYawCircular(this.smoothYawBuffer, this.prevRotation.getYaw()));
+                        // Wrap averaged yaw continuously relative to prevRotation so +/-180 crossings never spin 360 deg
+                        float avgYaw = averageYawCircular(this.smoothYawBuffer, this.prevRotation.getYaw());
+                        float continuousYaw = this.prevRotation.getYaw()
+                                + shortestAngleDelta(this.prevRotation.getYaw(), avgYaw, true);
+                        ctx.player().setYRot(continuousYaw);
                         if (ctx.player().isFallFlying()) {
                             ctx.player().setXRot(averagePitch(this.smoothPitchBuffer, this.prevRotation.getPitch()));
                         }
@@ -256,12 +415,38 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                 }
                 // The target is done being used for this game tick, so it can be invalidated
                 this.target = null;
+                this.targetSetTick = Long.MIN_VALUE;
                 this.resolvedTickRotation = null;
+                this.resolvedMoveRotation = null;
                 break;
             }
             default:
                 break;
         }
+    }
+
+    private void maybeRestoreFreeLookAfterInteract() {
+        if (this.savedFreeLookRotation == null) {
+            return;
+        }
+        if (ctx.player() != null
+                && Baritone.settings().freeLook.value
+                && !Baritone.settings().humanMode.value) {
+            // Only restore if the user didn't manually move the mouse away from our last written angle
+            boolean userMovedMouse = this.lastWrittenClientRotation != null
+                    && !isWithinTolerance(
+                            new Rotation(ctx.player().getYRot(), ctx.player().getXRot()),
+                            this.lastWrittenClientRotation,
+                            2.5);
+            if (!userMovedMouse) {
+                float restoreYaw = ctx.player().getYRot()
+                        + shortestAngleDelta(ctx.player().getYRot(), this.savedFreeLookRotation.getYaw(), true);
+                ctx.player().setYRot(restoreYaw);
+                ctx.player().setXRot(this.savedFreeLookRotation.getPitch());
+            }
+        }
+        this.savedFreeLookRotation = null;
+        this.lastWrittenClientRotation = null;
     }
 
     @Override
@@ -280,8 +465,14 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     public void onWorldEvent(WorldEvent event) {
         this.serverRotation = null;
         this.target = null;
+        this.targetSetTick = Long.MIN_VALUE;
+        this.prevRotation = null;
+        this.savedFreeLookRotation = null;
+        this.lastWrittenClientRotation = null;
         this.resolvedTickRotation = null;
+        this.resolvedMoveRotation = null;
         this.lastSlewedRotation = null;
+        this.nullTargetTicks = 0;
         this.slewController.reset();
         this.glanceController.reset();
         this.smoothYawBuffer.clear();
@@ -332,7 +523,8 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
     @Override
     public void onPlayerRotationMove(RotationMoveEvent event) {
         if (this.target != null) {
-            final Rotation actual = resolveTargetRotation();
+            // Use travel rotation (excluding visual curiosity glance offset) so glances never veer off ledges
+            final Rotation actual = resolveMoveRotation();
             event.setYaw(actual.getYaw());
             event.setPitch(actual.getPitch());
         }
@@ -394,6 +586,14 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
             super(ctx);
         }
 
+        public Rotation quantizeOnly(Rotation prev, Rotation desired) {
+            double sensitivity = ctx.minecraft().options.sensitivity().get();
+            return new Rotation(
+                    LookBehavior.calculateMouseMove(prev.getYaw(), desired.getYaw(), true, sensitivity),
+                    LookBehavior.calculateMouseMove(prev.getPitch(), desired.getPitch(), false, sensitivity)
+            ).clamp();
+        }
+
         @Override
         protected Rotation getPrevRotation() {
             // Implementation will use LookBehavior.serverRotation
@@ -429,12 +629,14 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
 
             // In other words, the target doesn't care about the pitch, so it used playerRotations().getPitch()
             // and it's safe to adjust it to a normal level
-            if (desiredPitch == prev.getPitch()) {
+            if (Math.abs(desiredPitch - prev.getPitch()) < 1e-4f) {
                 desiredPitch = nudgeToLevel(desiredPitch);
             }
 
-            desiredYaw += this.randomYawOffset;
-            desiredPitch += this.randomPitchOffset;
+            if (!Baritone.settings().slewRateAiming.value) {
+                desiredYaw += this.randomYawOffset;
+                desiredPitch += this.randomPitchOffset;
+            }
 
             return new Rotation(
                     this.calculateMouseMove(prev.getYaw(), desiredYaw, true),
@@ -491,13 +693,13 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
         protected abstract Rotation getPrevRotation();
 
         /**
-         * Nudges the player's pitch to a regular level. (Between {@code -20} and {@code 10}, increments are by {@code 1})
+         * Nudges the player's pitch toward a natural level range (between {@code -12} and {@code 14} degrees).
          */
         private float nudgeToLevel(float pitch) {
-            if (pitch < -20) {
-                return pitch + 1;
-            } else if (pitch > 10) {
-                return pitch - 1;
+            if (pitch < LEVEL_PITCH_MIN) {
+                return Math.min(LEVEL_PITCH_MIN, pitch + 3.0f);
+            } else if (pitch > LEVEL_PITCH_MAX) {
+                return Math.max(LEVEL_PITCH_MAX, pitch - 3.0f);
             }
             return pitch;
         }
@@ -537,7 +739,7 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
              */
             NONE;
 
-            static Mode resolve(IPlayerContext ctx, boolean blockInteract) {
+            static Mode resolve(IPlayerContext ctx, boolean blockInteract, boolean urgent) {
                 final Settings settings = Baritone.settings();
                 final boolean antiCheat = settings.antiCheatCompatibility.value;
                 final boolean blockFreeLook = settings.blockFreeLook.value;
@@ -549,23 +751,23 @@ public final class LookBehavior extends Behavior implements ILookBehavior {
                     // #human mode always drives the real client camera smoothly so walking and interacting
                     // never split visual vs server rotations or snap when entering a block/mob interaction.
                     return CLIENT;
+                } else if (ctx.player().isPassenger()) {
+                    // Ridden mounts & boats steer from player yaw/pitch; SERVER preserves freeLook cleanly
+                    if (blockInteract && !blockFreeLook) {
+                        return CLIENT;
+                    }
+                    return settings.freeLook.value ? SERVER : CLIENT;
                 } else if (settings.allowSwimming.value && ctx.player().isSwimming()) {
-                    // same idea as fall flying: pitch is what actually steers you up and down while
-                    // swimming, so the angles always need to be set. SERVER restores the free look camera
-                    // afterwards, so the user's view stays put either way.
-                    // unless we're mining: the crosshair has to actually be on the block or objectMouseOver
-                    // never sees it and we swim in place clicking at the user's view forever. same rule as
-                    // the freeLook branch below
                     if (blockInteract && !blockFreeLook) {
                         return CLIENT;
                     }
                     return settings.freeLook.value ? SERVER : CLIENT;
                 } else if (settings.freeLook.value) {
-                    // Regardless of if antiCheatCompatibility is enabled, if a blockInteract is requested then the player
-                    // rotation needs to be set somehow, otherwise Baritone will halt since objectMouseOver() will just be
-                    // whatever the player is mousing over visually. Let's just settle for setting it silently.
                     if (blockInteract) {
                         return blockFreeLook ? SERVER : CLIENT;
+                    }
+                    if (urgent) {
+                        return SERVER;
                     }
                     return antiCheat ? SERVER : NONE;
                 }

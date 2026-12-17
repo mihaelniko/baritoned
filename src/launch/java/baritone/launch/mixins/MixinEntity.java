@@ -19,8 +19,12 @@ package baritone.launch.mixins;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
-import baritone.api.Settings;
 import baritone.api.event.events.RotationMoveEvent;
+import baritone.api.pathing.calc.IPath;
+import baritone.api.pathing.movement.IMovement;
+import baritone.api.pathing.path.IPathExecutor;
+import baritone.pathing.movement.movements.MovementCrawl;
+import baritone.pathing.movement.movements.MovementSwim;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
@@ -121,14 +125,26 @@ public class MixinEntity {
     private boolean overrideAllowSimming(Entity self) {
         // vanilla only latches the swim state once the eye is underwater, which at the surface means
         // bobbing around waiting for gravity (water sink speed is 0.005/tick, it takes forever).
-        // while baritone is actively swimming, pretend the eye is already under so the swim state
-        // latches immediately and the pitch steering dives right away
+        // only override when actively executing a 3D swim or crawl move (never during normal wading)
+        // and respect antiCheatCompatibility.
         if (LocalPlayer.class.isInstance(self)) {
             IBaritone baritone = BaritoneAPI.getProvider().getBaritoneForPlayer((LocalPlayer) self);
-            if (baritone != null && BaritoneAPI.getSettings().allowSwimming.value
+            if (baritone != null
+                    && BaritoneAPI.getSettings().allowSwimming.value
+                    && !BaritoneAPI.getSettings().antiCheatCompatibility.value
                     && baritone.getPathingBehavior().isPathing()
                     && self.isInWater() && self.isSprinting()) {
-                return true;
+                IPathExecutor current = baritone.getPathingBehavior().getCurrent();
+                if (current != null) {
+                    IPath path = current.getPath();
+                    int pos = current.getPosition();
+                    if (path != null && pos >= 0 && pos < path.movements().size()) {
+                        IMovement move = path.movements().get(pos);
+                        if (move instanceof MovementSwim || move instanceof MovementCrawl) {
+                            return true;
+                        }
+                    }
+                }
             }
         }
         return false;

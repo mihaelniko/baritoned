@@ -78,8 +78,10 @@ public final class ChunkPacker {
             e.printStackTrace();
         }
 
-        BlockState[] overview = buildOverview(chunk, sections, height);
-        return new CachedChunk(chunk.getPos().x(), chunk.getPos().z(), minY, height, sections, overview, specialBlocks, System.currentTimeMillis());
+        int[] heightMap = new int[256];
+        CachedChunk.calculateHeightMapFromSections(sections, height, heightMap);
+        BlockState[] overview = buildOverview(chunk, sections, heightMap);
+        return new CachedChunk(chunk.getPos().x(), chunk.getPos().z(), minY, height, sections, overview, specialBlocks, System.currentTimeMillis(), heightMap);
     }
 
     /**
@@ -161,7 +163,7 @@ public final class ChunkPacker {
             }
         }
 
-        return new CachedChunk(chunk.getPos().x(), chunk.getPos().z(), minY, height, sections, overview, specialBlocks, System.currentTimeMillis());
+        return new CachedChunk(chunk.getPos().x(), chunk.getPos().z(), minY, height, sections, overview, specialBlocks, System.currentTimeMillis(), newHeightMap);
     }
 
     private static int getCodeFromSections(byte[][] sections, int x, int adjY, int z) {
@@ -172,9 +174,7 @@ public final class ChunkPacker {
         return CachedChunk.getSectionNibble(sec, x, adjY & 15, z);
     }
 
-    private static BlockState[] buildOverview(LevelChunk chunk, byte[][] sections, int height) {
-        int[] heightMap = new int[256];
-        CachedChunk.calculateHeightMapFromSections(sections, height, heightMap);
+    private static BlockState[] buildOverview(LevelChunk chunk, byte[][] sections, int[] heightMap) {
         BlockState[] blocks = new BlockState[256];
         for (int z = 0; z < 16; z++) {
             for (int x = 0; x < 16; x++) {
@@ -402,8 +402,17 @@ public final class ChunkPacker {
     }
 
     private static boolean isBorderWaterFlowing(BlockState state, LevelChunk chunk, int x, int worldY, int z) {
-        Vec3 flow = state.getFluidState().getFlow(chunk.getLevel(), new BlockPos(x + (chunk.getPos().x() << 4), worldY, z + (chunk.getPos().z() << 4)));
-        return flow.x != 0.0 || flow.z != 0.0;
+        // PackerThread runs off the client thread; guard live ClientLevel fluid flow queries against chunk unload races.
+        try {
+            Level level = chunk.getLevel();
+            if (level == null) {
+                return false;
+            }
+            Vec3 flow = state.getFluidState().getFlow(level, new BlockPos(x + (chunk.getPos().x() << 4), worldY, z + (chunk.getPos().z() << 4)));
+            return flow.x != 0.0 || flow.z != 0.0;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     public static BlockState pathingTypeToBlock(PathingBlockType type, DimensionType dimension, ResourceKey<Level> dimensionId) {

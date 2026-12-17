@@ -155,18 +155,18 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         int y = origin.getY();
         int z = origin.getZ();
         if (Baritone.settings().schematicOrientationX.value) {
-            x += schematic.widthX();
+            x += this.schematic.widthX();
         }
         if (Baritone.settings().schematicOrientationY.value) {
-            y += schematic.heightY();
+            y += this.schematic.heightY();
         }
         if (Baritone.settings().schematicOrientationZ.value) {
-            z += schematic.lengthZ();
+            z += this.schematic.lengthZ();
         }
         this.origin = new Vec3i(x, y, z);
         this.paused = false;
         this.layer = Baritone.settings().startAtLayer.value;
-        this.stopAtHeight = schematic.heightY();
+        this.stopAtHeight = this.schematic.heightY();
         if (Baritone.settings().buildOnlySelection.value && buildingSelectionSchematic) {  // currently redundant but safer maybe
             if (baritone.getSelectionManager().getSelections().length == 0) {
                 logDirect("Poor little kitten forgot to set a selection while BuildOnlySelection is true");
@@ -196,6 +196,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
 
     public void resume() {
         paused = false;
+        supplyAttemptedForMissing = false;
         craftAttemptedForMissing = false;
     }
 
@@ -306,6 +307,9 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
     private Optional<Pair<BetterBlockPos, Rotation>> toBreakNearPlayer(BuilderCalculationContext bcc) {
         BetterBlockPos center = ctx.playerFeet();
         BetterBlockPos pathStart = baritone.getPathingBehavior().pathStart();
+        Pair<BetterBlockPos, Rotation> best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        double reach = ctx.playerController().getBlockReachDistance();
         for (int dx = -5; dx <= 5; dx++) {
             for (int dy = Baritone.settings().breakFromAbove.value ? -1 : 0; dy <= 5; dy++) {
                 for (int dz = -5; dz <= 5; dz++) {
@@ -315,22 +319,28 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                     if (dy == -1 && x == pathStart.x && z == pathStart.z) {
                         continue; // dont mine what we're supported by, but not directly standing on
                     }
-                    BlockState desired = bcc.getSchematic(x, y, z, bcc.bsi.get0(x, y, z));
+                    BlockState curr = bcc.bsi.get0(x, y, z);
+                    BlockState desired = bcc.getSchematic(x, y, z, curr);
                     if (desired == null) {
                         continue; // irrelevant
                     }
-                    BlockState curr = bcc.bsi.get0(x, y, z);
                     if (!(curr.getBlock() instanceof AirBlock) && !(curr.getBlock() == Blocks.WATER || curr.getBlock() == Blocks.LAVA) && !valid(curr, desired, false)) {
                         BetterBlockPos pos = new BetterBlockPos(x, y, z);
-                        Optional<Rotation> rot = RotationUtils.reachable(ctx, pos, ctx.playerController().getBlockReachDistance());
+                        Optional<Rotation> rot = RotationUtils.reachable(ctx, pos, reach);
                         if (rot.isPresent()) {
-                            return Optional.of(new Pair<>(pos, rot.get()));
+                            // Prefer nearest block with smallest camera angle delta to prevent whipping across 10x10 cube
+                            double angleCost = Math.abs(Rotation.yawDistanceFromOffset(ctx.playerRotations().getYaw(), rot.get().getYaw())) * 0.05;
+                            double score = pos.distSqr(center) + angleCost;
+                            if (score < bestScore) {
+                                bestScore = score;
+                                best = new Pair<>(pos, rot.get());
+                            }
                         }
                     }
                 }
             }
         }
-        return Optional.empty();
+        return Optional.ofNullable(best);
     }
 
     public static class Placement {
@@ -350,31 +360,75 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
 
     private Optional<Placement> searchForPlacables(BuilderCalculationContext bcc, List<BlockState> desirableOnHotbar) {
         BetterBlockPos center = ctx.playerFeet();
+        boolean useDag = Baritone.settings().builderUseDependencyDag.value;
+        Set<BetterBlockPos> pendingSet = (useDag && incorrectPositions != null) ? incorrectPositions : Collections.emptySet();
+        Placement best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
         for (int dx = -5; dx <= 5; dx++) {
             for (int dy = -5; dy <= 1; dy++) {
                 for (int dz = -5; dz <= 5; dz++) {
                     int x = center.x + dx;
                     int y = center.y + dy;
                     int z = center.z + dz;
-                    BlockState desired = bcc.getSchematic(x, y, z, bcc.bsi.get0(x, y, z));
+                    BlockState curr = bcc.bsi.get0(x, y, z);
+                    BlockState desired = bcc.getSchematic(x, y, z, curr);
                     if (desired == null) {
                         continue; // irrelevant
                     }
-                    BlockState curr = bcc.bsi.get0(x, y, z);
-                    if (MovementHelper.isReplaceable(x, y, z, curr, bcc.bsi) && !valid(curr, desired, false)) {
-                        if (dy == 1 && bcc.bsi.get0(x, y + 1, z).getBlock() instanceof AirBlock) {
+                    boolean isSourceLiquidToClear = curr.getBlock() instanceof LiquidBlock
+                            && !MovementHelper.possiblyFlowing(curr)
+                            && desired.getBlock() instanceof AirBlock
+                            && !Baritone.settings().okIfWater.value;
+                    if ((MovementHelper.isReplaceable(x, y, z, curr, bcc.bsi) && !valid(curr, desired, false)) || isSourceLiquidToClear) {
+                        if (dy == 1 && !isSourceLiquidToClear && bcc.bsi.get0(x, y + 1, z).getBlock() instanceof AirBlock) {
                             continue;
                         }
-                        desirableOnHotbar.add(desired);
-                        Optional<Placement> opt = possibleToPlace(desired, x, y, z, bcc.bsi);
+                        if (useDag && !isSourceLiquidToClear) {
+                            BetterBlockPos candPos = new BetterBlockPos(x, y, z);
+                            if (!BuildDependencyGraph.isReadyToPlace(candPos, desired, pendingSet,
+                                    p -> !bcc.bsi.get0(p).canBeReplaced(), false)) {
+                                continue;
+                            }
+                        }
+                        BlockState toPlace = desired;
+                        if (isSourceLiquidToClear) {
+                            // Fill unwanted source liquid with a solid throwaway block so it gets cleared
+                            toPlace = findAnySolidHotbarBlockState();
+                            if (toPlace == null) {
+                                continue;
+                            }
+                        } else {
+                            desirableOnHotbar.add(desired);
+                        }
+                        Optional<Placement> opt = possibleToPlace(toPlace, x, y, z, bcc.bsi);
                         if (opt.isPresent()) {
-                            return opt;
+                            Placement p = opt.get();
+                            double angleCost = Math.abs(Rotation.yawDistanceFromOffset(ctx.playerRotations().getYaw(), p.rot.getYaw())) * 0.05;
+                            double score = (y - center.y) * 4.0 + (dx * dx + dy * dy + dz * dz) + angleCost;
+                            if (score < bestScore) {
+                                bestScore = score;
+                                best = p;
+                            }
                         }
                     }
                 }
             }
         }
-        return Optional.empty();
+        return Optional.ofNullable(best);
+    }
+
+    private BlockState findAnySolidHotbarBlockState() {
+        if (approxPlaceable == null) {
+            return null;
+        }
+        int lim = Math.min(9, approxPlaceable.size());
+        for (int i = 0; i < lim; i++) {
+            BlockState st = approxPlaceable.get(i);
+            if (!(st.getBlock() instanceof AirBlock) && Baritone.settings().acceptableThrowawayItems.value.contains(st.getBlock().asItem())) {
+                return st;
+            }
+        }
+        return null;
     }
 
     public boolean placementPlausible(BlockPos pos, BlockState state) {
@@ -580,6 +634,11 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             logDirect("Repeating build in vector " + repeat + ", new origin is " + origin);
             return onTick(calcFailed, isSafeToCancel, recursions + 1);
         }
+        // Section tracker can return true when unevaluated/dirty sections remain even though no
+        // incorrect blocks were found in this tick's 16-section batch; keep scanning instead of pausing!
+        if (incorrectPositions.isEmpty()) {
+            return new PathingCommand(null, PathingCommandType.REQUEST_PAUSE);
+        }
         if (Baritone.settings().distanceTrim.value) {
             trim();
         }
@@ -602,7 +661,7 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                 // and is unable since it's unsneaked in the intermediary tick
                 baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, true);
             }
-            if (ctx.isLookingAt(pos) || ctx.playerRotations().isReallyCloseTo(rot)) {
+            if (ctx.isLookingAt(pos)) {
                 baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_LEFT, true);
             }
             return new PathingCommand(null, localActionType);
@@ -614,7 +673,10 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             baritone.getLookBehavior().updateTarget(rot, true);
             ctx.player().getInventory().setSelectedSlot(toPlace.get().hotbarSelection);
             baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, true);
-            if ((ctx.isLookingAt(toPlace.get().placeAgainst) && ((BlockHitResult) ctx.objectMouseOver()).getDirection().equals(toPlace.get().side)) || ctx.playerRotations().isReallyCloseTo(rot)) {
+            if (ctx.player().isCrouching()
+                    && ctx.isLookingAt(toPlace.get().placeAgainst)
+                    && ctx.objectMouseOver() instanceof BlockHitResult bhr
+                    && bhr.getDirection().equals(toPlace.get().side)) {
                 baritone.getInputOverrideHandler().setInputForceState(Input.CLICK_RIGHT, true);
             }
             return new PathingCommand(null, localActionType);
@@ -695,9 +757,8 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             incorrectPositions = new HashSet<>();
         }
         if (sectionTracker != null) {
-            recalcNearby(bcc);
             int maxIncorrect = Math.max(100, Baritone.settings().incorrectSize.value);
-            return sectionTracker.refresh(
+            boolean hasWork = sectionTracker.refresh(
                     bcc.bsi,
                     schematic,
                     approxPlaceable,
@@ -708,6 +769,8 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
                     maxIncorrect,
                     incorrectPositions
             );
+            recalcNearby(bcc);
+            return hasWork || !incorrectPositions.isEmpty();
         }
         if (incorrectPositions.isEmpty()) {
             fullRecalc(bcc);
@@ -840,21 +903,30 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
         });
         incorrectPositions.removeAll(outOfBounds);
         List<Goal> toBreak = new ArrayList<>();
+        breakable.sort(Comparator.comparingInt((BetterBlockPos p) -> p.y)
+                .thenComparingInt(p -> p.x).thenComparingInt(p -> p.z));
         breakable.forEach(pos -> toBreak.add(breakGoal(pos, bcc)));
         List<Goal> toPlace = new ArrayList<>();
         if (Baritone.settings().builderUseDependencyDag.value) {
+            Set<BetterBlockPos> breakableSet = new HashSet<>(breakable);
             List<BetterBlockPos> readyPlacements = BuildDependencyGraph.filterAndOrderReady(
                     placeable,
                     pos -> bcc.getSchematic(pos.x, pos.y, pos.z, bcc.bsi.get0(pos)),
-                    pos -> !bcc.bsi.get0(pos).canBeReplaced(),
+                    pos -> !bcc.bsi.get0(pos).canBeReplaced() && !breakableSet.contains(BetterBlockPos.from(pos)),
                     ctx.playerFeet()
             );
+            // Sort deterministically by (y, x, z) so GoalComposite.equals stays stable while walking
+            // instead of triggering FORCE_REVALIDATE_GOAL_AND_PATH thrashing on every single step.
+            readyPlacements.sort(Comparator.comparingInt((BetterBlockPos p) -> p.y)
+                    .thenComparingInt(p -> p.x).thenComparingInt(p -> p.z));
             for (BetterBlockPos pos : readyPlacements) {
                 toPlace.add(placementGoal(pos, bcc));
             }
         } else {
             // List.contains for every position was quadratic, and placeable is in the thousands on a big build
             Set<BetterBlockPos> placeableSet = new HashSet<>(placeable);
+            placeable.sort(Comparator.comparingInt((BetterBlockPos p) -> p.y)
+                    .thenComparingInt(p -> p.x).thenComparingInt(p -> p.z));
             placeable.forEach(pos -> {
                 if (!placeableSet.contains(pos.below()) && !placeableSet.contains(pos.below(2))) {
                     toPlace.add(placementGoal(pos, bcc));
@@ -1219,7 +1291,9 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
             if (itemState != null) {
                 result.add(itemState);
             } else {
-                result.add(Blocks.AIR.defaultBlockState());
+                // Doors, beds, ladders, wall torches etc. return null for dummy UP placement context;
+                // fall back to defaultBlockState so Builder recognizes we actually carry them.
+                result.add(((BlockItem) stack.getItem()).getBlock().defaultBlockState());
             }
             // </toxic cloud>
         }
@@ -1324,22 +1398,18 @@ public final class BuilderProcess extends BaritoneProcessHelper implements IBuil
 
         @Override
         public double costOfPlacingAt(int x, int y, int z, BlockState current) {
-            if (isPossiblyProtected(x, y, z) || !worldBorder.canPlaceAt(x, z)) { // make calculation fail properly if we can't build
+            if (!Baritone.settings().allowPlace.value || isPossiblyProtected(x, y, z) || !worldBorder.canPlaceAt(x, z)) { // make calculation fail properly if we can't build
                 return COST_INF;
             }
             BlockState sch = getSchematic(x, y, z, current);
             if (sch != null) {
-                // TODO this can return true even when allowPlace is off.... is that an issue?
                 if (sch.getBlock() instanceof AirBlock) {
                     // we want this to be air, but they're asking if they can place here
                     // this won't be a schematic block, this will be a throwaway
                     return placeBlockCost * Baritone.settings().placeIncorrectBlockPenaltyMultiplier.value; // we're going to have to break it eventually
                 }
-                if (placeable.contains(sch)) {
+                if (containsBlockState(placeable, sch)) {
                     return 0; // thats right we gonna make it FREE to place a block where it should go in a structure
-                    // no place block penalty at all 😎
-                    // i'm such an idiot that i just tried to copy and paste the epic gamer moment emoji too
-                    // get added to unicode when?
                 }
                 if (!hasThrowaway) {
                     return COST_INF;

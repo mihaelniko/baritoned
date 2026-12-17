@@ -129,9 +129,11 @@ public final class VehicleClassifier {
         return stack.is(ItemTags.HARNESSES);
     }
 
+    public static final int OFFHAND_SLOT = -2;
+
     /**
-     * Finds the first inventory slot ({@code 0..35}) containing a boat item, preferring non-chest boats
-     * so pickup never risks spilling chest contents. Returns {@code -1} if absent.
+     * Finds the first inventory slot ({@code 0..35}) or {@link #OFFHAND_SLOT} containing a boat item,
+     * preferring non-chest boats so pickup never risks spilling chest contents. Returns {@code -1} if absent.
      */
     public static int findBoatSlot(Player player) {
         if (player == null) {
@@ -151,11 +153,21 @@ public final class VehicleClassifier {
                 fallbackChestBoat = i;
             }
         }
+        ItemStack offhand = player.getOffhandItem();
+        if (isBoatItem(offhand)) {
+            if (!offhand.is(ItemTags.CHEST_BOATS)) {
+                return OFFHAND_SLOT;
+            }
+            if (fallbackChestBoat < 0) {
+                fallbackChestBoat = OFFHAND_SLOT;
+            }
+        }
         return fallbackChestBoat;
     }
 
     /**
-     * Finds the first inventory slot ({@code 0..35}) matching {@code requirement}, or {@code -1} if absent.
+     * Finds the first inventory slot ({@code 0..35}) or {@link #OFFHAND_SLOT} matching
+     * {@code requirement}, or {@code -1} if absent.
      */
     public static int findGearSlot(Player player, GearRequirement requirement) {
         if (player == null || requirement == null || requirement == GearRequirement.NONE) {
@@ -167,6 +179,9 @@ public final class VehicleClassifier {
             if (matchesGear(stack, requirement)) {
                 return i;
             }
+        }
+        if (matchesGear(player.getOffhandItem(), requirement)) {
+            return OFFHAND_SLOT;
         }
         return -1;
     }

@@ -24,6 +24,7 @@ import baritone.api.utils.IPlayerContext;
 import baritone.pathing.movement.CalculationContext;
 import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -41,8 +42,25 @@ public final class Favoring {
     private final int maxZ;
 
     public Favoring(IPlayerContext ctx, IPath previous, CalculationContext context) {
-        this(previous, context, Avoidance.create(ctx));
+        this(ctx, previous, context, Collections.emptyList());
+    }
+
+    public Favoring(IPlayerContext ctx, IPath previous, CalculationContext context, List<Avoidance> extraAvoidances) {
+        this(previous, context, mergeAvoidances(Avoidance.create(ctx), extraAvoidances));
         Helper.HELPER.logDebug("Favoring size: " + favorings.size() + ", avoidances: " + avoidances.length);
+    }
+
+    private static List<Avoidance> mergeAvoidances(List<Avoidance> base, List<Avoidance> extra) {
+        if (extra == null || extra.isEmpty()) {
+            return base;
+        }
+        if (base == null || base.isEmpty()) {
+            return extra;
+        }
+        List<Avoidance> merged = new ArrayList<>(base.size() + extra.size());
+        merged.addAll(base);
+        merged.addAll(extra);
+        return merged;
     }
 
     public Favoring(IPath previous, CalculationContext context) { // create one just from previous path, no mob avoidances

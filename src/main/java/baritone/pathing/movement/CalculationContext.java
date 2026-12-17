@@ -82,15 +82,15 @@ public class CalculationContext {
     public final int frostWalker;
     public final boolean allowDiagonalDescend;
     public final boolean allowDiagonalAscend;
-    public final boolean allowDownward;
+    public boolean allowDownward;
     public int minFallHeight;
     public int maxFallHeightNoWater;
     public final int maxFallHeightBucket;
-    public final double waterWalkSpeed;
+    public double waterWalkSpeed;
     public final double breakBlockAdditionalCost;
     public double backtrackCostFavoringCoefficient;
     public double jumpPenalty;
-    public final double walkOnWaterOnePenalty;
+    public double walkOnWaterOnePenalty;
     public final boolean allowWalkOnMagmaBlocks;
     public final BetterWorldBorder worldBorder;
     // world.dimensionType() goes through a Holder and we were calling it twice per block. per block!
@@ -109,7 +109,7 @@ public class CalculationContext {
     public final boolean allowDescendingParkour;
     public final boolean allowMultiMlg;
     public final int maxFallHeightHayBale;
-    public final MlgStrategy bestMlgStrategy;
+    public MlgStrategy bestMlgStrategy;
     public final boolean canUseWindCharge;
     public final int windChargeMaxClimbHeight;
     public final int windChargeMaxGap;
@@ -527,6 +527,15 @@ public class CalculationContext {
             return COST_INF;
         }
         return 1;
+    }
+
+    /**
+     * Optional per-floor extra movement cost hook for specialized calculation contexts (e.g.
+     * discouraging walking across tree canopies or wading into water during surface roaming or
+     * combat retreat). Returns {@code 0.0} by default for zero overhead on standard pathing.
+     */
+    public double additionalWalkOnCost(int x, int y, int z, BlockState floor) {
+        return 0.0;
     }
 
     public double placeBucketCost() {

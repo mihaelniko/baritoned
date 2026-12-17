@@ -57,6 +57,10 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
 
     @Override
     public void setGoal(Goal goal) {
+        if (goal == null) {
+            onLostControl();
+            return;
+        }
         this.goal = goal;
         this.mostRecentGoal = goal;
         if (baritone.getElytraProcess().isActive()) {
@@ -76,6 +80,9 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
 
     @Override
     public void path() {
+        if (this.goal == null) {
+            return;
+        }
         this.state = State.PATH_REQUESTED;
     }
 
@@ -106,10 +113,15 @@ public final class CustomGoalProcess extends BaritoneProcessHelper implements IC
                 return ret;
             case EXECUTING:
                 if (calcFailed) {
-                    onLostControl();
+                    if (isSafeToCancel) {
+                        onLostControl();
+                    }
                     return new PathingCommand(this.goal, PathingCommandType.CANCEL_AND_SET_GOAL);
                 }
                 if (this.goal == null || (this.goal.isInGoal(ctx.playerFeet()) && this.goal.isInGoal(baritone.getPathingBehavior().pathStart()))) {
+                    if (!isSafeToCancel) {
+                        return new PathingCommand(this.goal, PathingCommandType.SET_GOAL_AND_PATH);
+                    }
                     onLostControl(); // we're there xd
                     if (Baritone.settings().disconnectOnArrival.value) {
                         if (ctx.world() instanceof ClientLevel clientLevel) {

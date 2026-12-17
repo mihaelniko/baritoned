@@ -51,6 +51,7 @@ public class MovementTraverse extends Movement {
      * Did we have to place a bridge block or was it always there
      */
     private boolean wasTheBridgeBlockAlwaysThere = true;
+    private int wrongYTicks = 0;
 
     public MovementTraverse(IBaritone baritone, BetterBlockPos from, BetterBlockPos to) {
         super(baritone, from, to, new BetterBlockPos[]{to.above(), to}, to.below());
@@ -60,6 +61,7 @@ public class MovementTraverse extends Movement {
     public void reset() {
         super.reset();
         wasTheBridgeBlockAlwaysThere = true;
+        wrongYTicks = 0;
     }
 
     @Override
@@ -93,6 +95,11 @@ public class MovementTraverse extends Movement {
             } else {
                 if (destOn.getBlock() == Blocks.SOUL_SAND) {
                     WC += (context.soulSandWalkCost - context.walkOneBlockCost) / 2;
+                } else if (context.allowWalkOnMagmaBlocks && destOn.is(Blocks.MAGMA_BLOCK)) {
+                    if (context.frostWalker == 0) {
+                        sneaking = true;
+                    }
+                    WC += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
                 } else if (frostWalker) {
                     // with frostwalker we can walk on water without the penalty, if we are sure we won't be using jesus
                 } else if (destOn.getBlock() == Blocks.WATER) {
@@ -107,11 +114,15 @@ public class MovementTraverse extends Movement {
                     WC += sneaking ? (context.sneakOneBlockCost - context.walkOneBlockCost) / 2 : 0;
                 }
             }
+            WC += context.additionalWalkOnCost(destX, y - 1, destZ, destOn);
             double hardness1 = MovementHelper.getMiningDurationTicks(context, destX, y, destZ, pb1, false);
             if (hardness1 >= COST_INF) {
                 return COST_INF;
             }
             double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true); // only include falling on the upper block to break
+            if (hardness2 >= COST_INF) {
+                return COST_INF;
+            }
             if (hardness1 == 0 && hardness2 == 0) {
                 if (!water && !sneaking && context.canSprint) {
                     // If there's nothing in the way, and this isn't water, and we aren't sneak placing
@@ -121,7 +132,7 @@ public class MovementTraverse extends Movement {
                 }
                 return WC;
             }
-            if (MovementHelper.isClimbable(srcDownBlock)) {
+            if (MovementHelper.isClimbable(srcDownBlock) || (MovementHelper.isWater(srcDown) && !standingOnABlock)) {
                 hardness1 *= 5;
                 hardness2 *= 5;
             }
@@ -145,6 +156,13 @@ public class MovementTraverse extends Movement {
                     return COST_INF;
                 }
                 double hardness2 = MovementHelper.getMiningDurationTicks(context, destX, y + 1, destZ, pb0, true); // only include falling on the upper block to break
+                if (hardness2 >= COST_INF) {
+                    return COST_INF;
+                }
+                if (MovementHelper.isWater(srcDown) && !standingOnABlock) {
+                    hardness1 *= 5;
+                    hardness2 *= 5;
+                }
                 double WC = throughWater ? context.waterWalkSpeed : context.walkOneBlockCost;
                 for (int i = 0; i < 5; i++) {
                     int againstX = destX + HORIZONTALS_BUT_ALSO_DOWN_____SO_EVERY_DIRECTION_EXCEPT_UP[i].getStepX();
@@ -215,16 +233,34 @@ public class MovementTraverse extends Movement {
                 pitchToBreak = 26;
             }
 
+            boolean exposedLedge = ctx.player().onGround() && MovementHelper.hasExposedDropNeighbor(ctx, ctx.playerFeet());
+            boolean deepDropLedge = ctx.player().onGround() && MovementHelper.hasDeepDropNeighbor(ctx, ctx.playerFeet(), 4);
+            if (Baritone.settings().slewRateAiming.value && !Baritone.settings().freeLook.value && ctx.player().onGround()) {
+                float yawErr = Math.abs(Rotation.normalizeYaw(yawToDest - ctx.playerRotations().getYaw()));
+                if (MovementHelper.shouldWaitForYawAlignment(yawErr, exposedLedge)) {
+                    state.setTarget(new MovementState.MovementTarget(new Rotation(yawToDest, pitchToBreak), true))
+                            .setInput(Input.MOVE_FORWARD, false)
+                            .setInput(Input.SPRINT, false);
+                    if (MovementHelper.shouldSneakOnLedge(true, ctx.player().isInWater(), deepDropLedge, true, exposedLedge)) {
+                        state.setInput(Input.SNEAK, true);
+                    }
+                    return state;
+                }
+            }
+
+            if (MovementHelper.shouldSneakOnLedge(ctx.player().onGround(), ctx.player().isInWater(), deepDropLedge, false, exposedLedge)) {
+                state.setInput(Input.SNEAK, true);
+            }
             return state.setTarget(new MovementState.MovementTarget(new Rotation(yawToDest, pitchToBreak), true))
                     .setInput(Input.MOVE_FORWARD, true)
-                    .setInput(Input.SPRINT, true);
+                    .setInput(Input.SPRINT, !exposedLedge && !deepDropLedge);
         }
 
         Block fd = BlockStateInterface.get(ctx, src.below()).getBlock();
         boolean ladder = MovementHelper.isClimbable(fd);
 
-        //sneak may have been set to true in the PREPPING state while mining an adjacent block, but we still want it to be true if the player is about to go on magma
-        state.setInput(Input.SNEAK, Baritone.settings().allowWalkOnMagmaBlocks.value && MovementHelper.steppingOnBlocks(ctx).stream().anyMatch(block -> ctx.world().getBlockState(block).is(Blocks.MAGMA_BLOCK)) && !MovementHelper.hasFrostWalker(ctx));
+        // Always sneak when stepping on magma (without Frost Walker), even if knocked onto magma while allowWalkOnMagmaBlocks=false
+        state.setInput(Input.SNEAK, MovementHelper.steppingOnBlocks(ctx).stream().anyMatch(block -> ctx.world().getBlockState(block).is(Blocks.MAGMA_BLOCK)) && !MovementHelper.hasFrostWalker(ctx));
 
         if (!MovementHelper.openDoors(ctx, state, src, dest)) {
             return state;
@@ -241,19 +277,38 @@ public class MovementTraverse extends Movement {
                 || (Baritone.settings().allowBubbleColumns.value && MovementHelper.isUpwardBubbleColumn(bridgeState));
         BlockPos feet = ctx.playerFeet();
         if (feet.getY() != dest.getY() && !ladder) {
-            logDebug("Wrong Y coordinate");
+            if (!isTheBridgeBlockThere || Math.abs(feet.getY() - dest.getY()) > 1) {
+                logDebug("Wrong Y coordinate");
+                return state.setStatus(MovementStatus.UNREACHABLE);
+            }
             if (feet.getY() < dest.getY()) {
-                System.out.println("In movement traverse");
+                if (++wrongYTicks > 14) {
+                    logDebug("Wrong Y coordinate");
+                    return state.setStatus(MovementStatus.UNREACHABLE);
+                }
+                MovementHelper.moveTowards(ctx, state, positionsToBreak[0]);
                 return state.setInput(Input.JUMP, true);
             }
+            // feet.y == dest.y + 1 (e.g. descending slightly off a step or solid MLG block): steer smoothly onto dest
+            if (++wrongYTicks > 20) {
+                logDebug("Wrong Y coordinate");
+                return state.setStatus(MovementStatus.UNREACHABLE);
+            }
+            MovementHelper.moveTowards(ctx, state, positionsToBreak[0]);
             return state;
         }
+        wrongYTicks = 0;
 
         if (isTheBridgeBlockThere) {
             if (feet.equals(dest)) {
                 return state.setStatus(MovementStatus.SUCCESS);
             }
-            if (Baritone.settings().overshootTraverse.value && (feet.equals(dest.offset(getDirection())) || feet.equals(dest.offset(getDirection()).offset(getDirection())))) {
+            BlockPos into = dest.subtract(src).offset(dest);
+            BlockState intoBelow = BlockStateInterface.get(ctx, into);
+            BlockState intoAbove = BlockStateInterface.get(ctx, into.above());
+            boolean intoHasSafeFloor = MovementHelper.canWalkOn(ctx, into.below()) || MovementHelper.canWalkOn(ctx, into.below(2));
+            boolean deepDropAhead = !intoHasSafeFloor && !MovementHelper.canWalkOn(ctx, into.below(3));
+            if (Baritone.settings().overshootTraverse.value && !deepDropAhead && (feet.equals(dest.offset(getDirection())) || feet.equals(dest.offset(getDirection()).offset(getDirection())))) {
                 return state.setStatus(MovementStatus.SUCCESS);
             }
             Block low = BlockStateInterface.get(ctx, src).getBlock();
@@ -263,10 +318,16 @@ public class MovementTraverse extends Movement {
                 // wait until we're on the ground
                 return state;
             }
-            BlockPos into = dest.subtract(src).offset(dest);
-            BlockState intoBelow = BlockStateInterface.get(ctx, into);
-            BlockState intoAbove = BlockStateInterface.get(ctx, into.above());
-            if (wasTheBridgeBlockAlwaysThere && (!MovementHelper.isLiquid(ctx, feet) || Baritone.settings().sprintInWater.value) && (!MovementHelper.avoidWalkingInto(intoBelow) || MovementHelper.isWater(intoBelow)) && !MovementHelper.avoidWalkingInto(intoAbove)) {
+            boolean exposedLedge = ctx.player().onGround() && MovementHelper.hasExposedDropNeighbor(ctx, feet);
+            boolean deepDropLedge = ctx.player().onGround()
+                    && (deepDropAhead
+                    || MovementHelper.hasDeepDropNeighbor(ctx, feet, 4)
+                    || MovementHelper.hasDeepDropNeighbor(ctx, dest, 4));
+            boolean solidDestFloor = !ladder && !MovementHelper.isLiquid(bridgeState) && MovementHelper.canWalkOn(ctx, positionToPlace, bridgeState);
+            if (solidDestFloor && MovementHelper.shouldSneakOnLedge(ctx.player().onGround(), ctx.player().isInWater(), deepDropLedge, false, exposedLedge)) {
+                state.setInput(Input.SNEAK, true);
+            }
+            if (wasTheBridgeBlockAlwaysThere && intoHasSafeFloor && !exposedLedge && !deepDropLedge && (!MovementHelper.isLiquid(ctx, feet) || Baritone.settings().sprintInWater.value) && (!MovementHelper.avoidWalkingInto(intoBelow) || MovementHelper.isWater(intoBelow)) && !MovementHelper.avoidWalkingInto(intoAbove)) {
                 state.setInput(Input.SPRINT, true);
             }
 
@@ -278,6 +339,11 @@ public class MovementTraverse extends Movement {
             return state;
         } else {
             wasTheBridgeBlockAlwaysThere = false;
+            if (!Baritone.settings().assumeSafeWalk.value) {
+                // Always arm crouch BEFORE stepping toward an unplaced bridge block over a drop so
+                // vanilla's crouch edge-clamp is engaged before reaching the ledge!
+                state.setInput(Input.SNEAK, true);
+            }
             Block standingOn = BlockStateInterface.get(ctx, feet.below()).getBlock();
             if (standingOn.equals(Blocks.SOUL_SAND) || standingOn instanceof SlabBlock) { // see issue #118
                 double dist = Math.max(Math.abs(dest.getX() + 0.5 - ctx.player().position().x), Math.abs(dest.getZ() + 0.5 - ctx.player().position().z));
@@ -289,21 +355,19 @@ public class MovementTraverse extends Movement {
             }
             double dist1 = Math.max(Math.abs(ctx.player().position().x - (dest.getX() + 0.5D)), Math.abs(ctx.player().position().z - (dest.getZ() + 0.5D)));
             PlaceResult p = MovementHelper.attemptToPlaceABlock(state, baritone, dest.below(), false, !Baritone.settings().assumeSafeWalk.value);
-            if ((p == PlaceResult.READY_TO_PLACE || dist1 < 0.6) && !Baritone.settings().assumeSafeWalk.value) {
-                state.setInput(Input.SNEAK, true);
-            }
+            boolean safeToStep = canStepTowardUnplacedBridge(ctx.player().isCrouching(), Baritone.settings().assumeSafeWalk.value);
             switch (p) {
                 case READY_TO_PLACE: {
-                    if (ctx.player().isCrouching() || Baritone.settings().assumeSafeWalk.value) {
+                    if (safeToStep) {
                         state.setInput(Input.CLICK_RIGHT, true);
                     }
                     return state;
                 }
                 case ATTEMPTING: {
                     if (dist1 > 0.83) {
-                        // might need to go forward a bit
+                        // might need to go forward a bit — only once crouch edge-clamp is active!
                         float yaw = RotationUtils.calcRotationFromVec3d(ctx.playerHead(), VecUtils.getBlockPosCenter(dest), ctx.playerRotations()).getYaw();
-                        if (Math.abs(state.getTarget().rotation.getYaw() - yaw) < 0.1) {
+                        if (safeToStep && Math.abs(state.getTarget().rotation.getYaw() - yaw) < 0.1) {
                             // but only if our attempted place is straight ahead
                             return state.setInput(Input.MOVE_FORWARD, true);
                         }
@@ -344,9 +408,20 @@ public class MovementTraverse extends Movement {
                 }
                 return state;
             }
-            MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
+            if (safeToStep) {
+                MovementHelper.moveTowardsWithSlightRotation(ctx, state, dest);
+            }
             return state;
         }
+    }
+
+    /**
+     * Never step forward toward an unplaced bridge block until vanilla's crouch edge-clamp is
+     * actually engaged (or {@code assumeSafeWalk} is enabled); {@code Input.SNEAK} takes 1 tick to
+     * latch {@code player.isCrouching()}.
+     */
+    public static boolean canStepTowardUnplacedBridge(boolean isCrouching, boolean assumeSafeWalk) {
+        return assumeSafeWalk || isCrouching;
     }
 
     @Override

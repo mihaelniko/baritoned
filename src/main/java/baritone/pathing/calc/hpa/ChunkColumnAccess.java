@@ -215,6 +215,9 @@ public interface ChunkColumnAccess {
 
         @Override
         public int columnTopAdjY(int lx, int lz) {
+            if (highestNonEmptyAdjY < 0) {
+                return -1;
+            }
             for (int s = highestNonEmptyAdjY >>> 4; s >= 0; s--) {
                 LevelChunkSection sec = sections[s];
                 if (sec == null || sec.hasOnlyAir()) {

@@ -223,6 +223,12 @@ public final class ChunkPortalExtractor {
                         if (dy > 1 || dy < -MAX_DROP) {
                             continue;
                         }
+                        if (dy == 1) {
+                            int headAboveSrc = access.blockType4(lx, curY + 2, lz);
+                            if (headAboveSrc != PathingBlockType4.AIR.code && headAboveSrc != PathingBlockType4.WATER.code) {
+                                continue;
+                            }
+                        }
                         float stepCost = stepCost(dy, curWater || nodeWater[nid] != 0);
                         float nd = curD + stepCost;
                         if (nd < dist[nid]) {

@@ -45,8 +45,15 @@ public final class HpaGraph {
         }
         ChunkPortalData built = ChunkPortalExtractor.extract(access);
         if (chunkPortals.size() >= MAX_CACHED_CHUNKS) {
-            // Simple bounded eviction to prevent unbounded memory growth across massive exploration sessions
-            chunkPortals.clear();
+            // Evict ~25% of entries instead of wiping the entire cache at once to avoid sudden re-extraction spikes
+            int targetEvict = MAX_CACHED_CHUNKS >>> 2;
+            int removed = 0;
+            for (Long k : chunkPortals.keySet()) {
+                if (removed++ >= targetEvict) {
+                    break;
+                }
+                chunkPortals.remove(k);
+            }
         }
         ChunkPortalData raced = chunkPortals.putIfAbsent(key, built);
         return raced != null ? raced : built;

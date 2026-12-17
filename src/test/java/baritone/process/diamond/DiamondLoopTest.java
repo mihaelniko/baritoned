@@ -114,7 +114,7 @@ public class DiamondLoopTest {
                 new ItemStack(Items.CRAFTING_TABLE, 1),
                 new ItemStack(Items.STONE_PICKAXE, 1),
                 new ItemStack(Items.SPRUCE_LOG, 2),
-                new ItemStack(Items.COBBLESTONE, 13)
+                new ItemStack(Items.COBBLESTONE, 21)
         ), ItemStack.EMPTY, noArmor), surface, cfg);
         assertEquals(ActionType.CRAFT, d.action());
         assertEquals(Items.FURNACE, d.item());
@@ -146,7 +146,7 @@ public class DiamondLoopTest {
                 new ItemStack(Items.STONE_PICKAXE, 1),
                 new ItemStack(Items.STONE_SWORD, 1),
                 new ItemStack(Items.STONE_AXE, 1),
-                new ItemStack(Items.BIRCH_LOG, 16)
+                new ItemStack(Items.BIRCH_LOG, 17)
         ), ItemStack.EMPTY, noArmor), surface, cfg);
         assertEquals(ActionType.GATHER_FOOD, d.action());
 
@@ -157,7 +157,7 @@ public class DiamondLoopTest {
                 new ItemStack(Items.STONE_PICKAXE, 1),
                 new ItemStack(Items.STONE_SWORD, 1),
                 new ItemStack(Items.STONE_AXE, 1),
-                new ItemStack(Items.BIRCH_LOG, 16),
+                new ItemStack(Items.BIRCH_LOG, 17),
                 new ItemStack(Items.BEEF, 8)
         ), ItemStack.EMPTY, noArmor), surface, cfg);
         assertEquals(ActionType.SMELT, d.action());
@@ -170,7 +170,7 @@ public class DiamondLoopTest {
                 new ItemStack(Items.STONE_PICKAXE, 1),
                 new ItemStack(Items.STONE_SWORD, 1),
                 new ItemStack(Items.STONE_AXE, 1),
-                new ItemStack(Items.BIRCH_LOG, 16),
+                new ItemStack(Items.BIRCH_LOG, 17),
                 new ItemStack(Items.COOKED_BEEF, 8)
         ), ItemStack.EMPTY, noArmor), surface, cfg);
         assertEquals(ActionType.SMELT, d.action());
@@ -183,7 +183,7 @@ public class DiamondLoopTest {
                 new ItemStack(Items.STONE_PICKAXE, 1),
                 new ItemStack(Items.STONE_SWORD, 1),
                 new ItemStack(Items.STONE_AXE, 1),
-                new ItemStack(Items.BIRCH_LOG, 12),
+                new ItemStack(Items.BIRCH_LOG, 14),
                 new ItemStack(Items.COOKED_BEEF, 8),
                 new ItemStack(Items.CHARCOAL, 6)
         ), ItemStack.EMPTY, noArmor), surface, cfg);
@@ -197,7 +197,7 @@ public class DiamondLoopTest {
                 new ItemStack(Items.STONE_PICKAXE, 1),
                 new ItemStack(Items.STONE_SWORD, 1),
                 new ItemStack(Items.STONE_AXE, 1),
-                new ItemStack(Items.BIRCH_LOG, 12),
+                new ItemStack(Items.BIRCH_LOG, 14),
                 new ItemStack(Items.COOKED_BEEF, 8),
                 new ItemStack(Items.TORCH, 24)
         ), ItemStack.EMPTY, noArmor), surface, cfg);

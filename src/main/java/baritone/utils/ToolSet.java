@@ -28,6 +28,7 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
 import net.minecraft.world.item.enchantment.Enchantments;
@@ -35,6 +36,7 @@ import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.item.enchantment.Repairable;
 import net.minecraft.world.item.enchantment.effects.EnchantmentAttributeEffect;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.List;
@@ -222,6 +224,102 @@ public class ToolSet {
         return getBestSlot(b, preferSilkTouch, false);
     }
 
+    /**
+     * Returns true when {@code candidate} is an Iron Pickaxe (or a low-durability Diamond Pickaxe
+     * at &lt;= 250 remaining durability) that should be skipped in favor of an available Stone Pickaxe
+     * on ordinary stone-layer blocks (stone, coal ore, iron ore, etc.), OR when a critically low
+     * Iron Pickaxe (&lt;= 35 remaining durability) should be preserved on plain deepslate/low-tier
+     * deepslate ores so the player never shatters their last Iron Pickaxe before mining diamonds
+     * (always keeping it active for diamond/gold/redstone/emerald/obsidian blocks!).
+     */
+    public static boolean shouldConserveIronPickaxe(
+            ItemStack candidate,
+            BlockState blockState,
+            boolean conserveSetting,
+            boolean hasHealthyStonePickOnHotbar
+    ) {
+        if (!conserveSetting || !hasHealthyStonePickOnHotbar || candidate == null || blockState == null) {
+            return false;
+        }
+        int remaining = candidate.getMaxDamage() - candidate.getDamageValue();
+        boolean lowIronOrDiamondPick = (candidate.is(Items.IRON_PICKAXE) || candidate.is(Items.DIAMOND_PICKAXE))
+                && remaining <= 35;
+        boolean conserveCandidate = candidate.is(Items.IRON_PICKAXE)
+                || (candidate.is(Items.DIAMOND_PICKAXE) && remaining <= 250);
+        if (!conserveCandidate) {
+            return false;
+        }
+        Block b = blockState.getBlock();
+        if (lowIronOrDiamondPick && (b == Blocks.DEEPSLATE
+                || b == Blocks.COBBLED_DEEPSLATE
+                || b == Blocks.SMOOTH_BASALT
+                || b == Blocks.BLACKSTONE
+                || b == Blocks.DEEPSLATE_COAL_ORE
+                || b == Blocks.DEEPSLATE_IRON_ORE
+                || b == Blocks.DEEPSLATE_COPPER_ORE
+                || b == Blocks.DEEPSLATE_LAPIS_ORE)) {
+            return true;
+        }
+        return b == Blocks.STONE
+                || b == Blocks.COBBLESTONE
+                || b == Blocks.GRANITE
+                || b == Blocks.DIORITE
+                || b == Blocks.ANDESITE
+                || b == Blocks.TUFF
+                || b == Blocks.CALCITE
+                || b == Blocks.DRIPSTONE_BLOCK
+                || b == Blocks.SANDSTONE
+                || b == Blocks.SULFUR
+                || b == Blocks.POTENT_SULFUR
+                || b == Blocks.CINNABAR
+                || b == Blocks.SULFUR_SPIKE
+                || b == Blocks.COAL_ORE
+                || b == Blocks.IRON_ORE
+                || b == Blocks.COPPER_ORE
+                || b == Blocks.LAPIS_ORE
+                || !blockState.requiresCorrectToolForDrops();
+    }
+
+    /**
+     * Returns true when a nearly-broken Diamond Pickaxe (&lt;= 15 remaining durability) should be
+     * preserved in favor of another usable Iron or Diamond Pickaxe on non-obsidian blocks, so the
+     * player never shatters their Diamond Pickaxe on deepslate while finishing the last armor pieces.
+     */
+    public static boolean shouldSaveLowDiamondPickaxe(
+            ItemStack candidate,
+            BlockState blockState,
+            boolean hasOtherUsableIronOrDiamondPick
+    ) {
+        if (!hasOtherUsableIronOrDiamondPick || candidate == null || !candidate.is(Items.DIAMOND_PICKAXE)) {
+            return false;
+        }
+        if ((candidate.getMaxDamage() - candidate.getDamageValue()) > 15) {
+            return false;
+        }
+        if (blockState != null) {
+            Block b = blockState.getBlock();
+            if (b == Blocks.OBSIDIAN || b == Blocks.CRYING_OBSIDIAN
+                    || b == Blocks.RESPAWN_ANCHOR || b == Blocks.ANCIENT_DEBRIS
+                    || b == Blocks.NETHERITE_BLOCK) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean isUsableBackupIronOrDiamondPick(ItemStack s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        if (s.is(Items.IRON_PICKAXE)) {
+            return (s.getMaxDamage() - s.getDamageValue()) > 4;
+        }
+        if (s.is(Items.DIAMOND_PICKAXE) || s.is(Items.NETHERITE_PICKAXE)) {
+            return (s.getMaxDamage() - s.getDamageValue()) > 15;
+        }
+        return false;
+    }
+
     public int getBestSlot(Block b, boolean preferSilkTouch, boolean pathingCalculation) {
 
         /*
@@ -237,6 +335,20 @@ public class ToolSet {
         int lowestCost = Integer.MIN_VALUE;
         boolean bestSilkTouch = false;
         BlockState blockState = b.defaultBlockState();
+        boolean conserveIron = Baritone.settings().conserveIronToolsOnStone.value;
+        boolean hasHealthyStonePickOnHotbar = false;
+        boolean hasBackupIronOrDiamondPickOnHotbar = false;
+        for (int i = 0; i < 9; i++) {
+            ItemStack s = hotbarSnapshot != null ? hotbarSnapshot[i] : player.getInventory().getItem(i);
+            if (conserveIron && !hasHealthyStonePickOnHotbar && s.is(Items.STONE_PICKAXE)
+                    && (!Baritone.settings().itemSaver.value
+                    || (s.getDamageValue() + Baritone.settings().itemSaverThreshold.value) < s.getMaxDamage())) {
+                hasHealthyStonePickOnHotbar = true;
+            }
+            if (!hasBackupIronOrDiamondPickOnHotbar && isUsableBackupIronOrDiamondPick(s)) {
+                hasBackupIronOrDiamondPickOnHotbar = true;
+            }
+        }
         for (int i = 0; i < 9; i++) {
             ItemStack itemStack = hotbarSnapshot != null ? hotbarSnapshot[i] : player.getInventory().getItem(i);
             if (!Baritone.settings().useSwordToMine.value && itemStack.is(ItemTags.SWORDS)) {
@@ -244,6 +356,12 @@ public class ToolSet {
             }
 
             if (Baritone.settings().itemSaver.value && (itemStack.getDamageValue() + Baritone.settings().itemSaverThreshold.value) >= itemStack.getMaxDamage() && itemStack.getMaxDamage() > 1) {
+                continue;
+            }
+            if (shouldConserveIronPickaxe(itemStack, blockState, conserveIron, hasHealthyStonePickOnHotbar)) {
+                continue;
+            }
+            if (shouldSaveLowDiamondPickaxe(itemStack, blockState, hasBackupIronOrDiamondPickOnHotbar)) {
                 continue;
             }
             double speed = calculateSpeedVsBlock(itemStack, blockState, baseMiningEfficiency);

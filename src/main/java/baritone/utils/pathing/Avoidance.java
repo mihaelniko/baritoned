@@ -22,8 +22,12 @@ import baritone.api.utils.BetterBlockPos;
 import baritone.api.utils.IPlayerContext;
 import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.cubemob.MagmaCube;
+import net.minecraft.world.entity.monster.cubemob.Slime;
+import net.minecraft.world.entity.monster.spider.CaveSpider;
 import net.minecraft.world.entity.monster.spider.Spider;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 
@@ -63,6 +67,14 @@ public class Avoidance {
         return xDiff * xDiff + yDiff * yDiff + zDiff * zDiff <= radiusSq ? coefficient : 1.0D;
     }
 
+    /**
+     * Inner blast-zone avoidance multiplier for Creepers so retreat / pathing A* never routes
+     * straight through an exploding Creeper's hitbox to reach an open cave behind it.
+     */
+    public static double creeperAvoidanceCoefficient(boolean swelling, double baseCoeff) {
+        return swelling ? Math.max(baseCoeff, 120.0D) : Math.max(baseCoeff, 12.0D);
+    }
+
     public static List<Avoidance> create(IPlayerContext ctx) {
         if (!Baritone.settings().avoidance.value) {
             return Collections.emptyList();
@@ -77,10 +89,29 @@ public class Avoidance {
         if (mobCoeff != 1.0D) {
             ctx.entitiesStream()
                     .filter(entity -> entity instanceof Enemy)
-                    .filter(entity -> (!(entity instanceof Spider)) || entity.getLightLevelDependentMagicValue() < 0.5)
+                    .filter(entity -> !(entity instanceof Slime s && !(entity instanceof MagmaCube) && s.isTiny()))
+                    .filter(entity -> (!(entity instanceof Spider) || entity instanceof CaveSpider) || entity.getLightLevelDependentMagicValue() < 0.5)
                     .filter(entity -> !(entity instanceof ZombifiedPiglin) || ((ZombifiedPiglin) entity).getLastHurtByMob() != null)
                     .filter(entity -> !(entity instanceof Enderman) || ((Enderman) entity).isCreepy())
-                    .forEach(entity -> res.add(new Avoidance(entity.blockPosition(), mobCoeff, Baritone.settings().mobAvoidanceRadius.value)));
+                    .forEach(entity -> {
+                        res.add(new Avoidance(entity.blockPosition(), mobCoeff, Baritone.settings().mobAvoidanceRadius.value));
+                        if (entity instanceof Creeper creeper) {
+                            boolean swelling = creeper.getSwellDir() > 0 || creeper.getSwelling(0.0f) > 0.10f;
+                            BlockPos cp = creeper.blockPosition();
+                            if (swelling) {
+                                // Concentric radial gradient: r<=2 (120x * 18x * 3.5x = 7560x),
+                                // 2<r<=4 (63x), 4<r<=6 (3.5x). Guarantees stepping CLOSER to a
+                                // swelling Creeper is always vastly more expensive than stepping away
+                                // or digging out of a dead-end alcove!
+                                res.add(new Avoidance(cp, creeperAvoidanceCoefficient(true, mobCoeff), 2));
+                                res.add(new Avoidance(cp, Math.max(mobCoeff, 18.0D), 4));
+                                res.add(new Avoidance(cp, Math.max(mobCoeff, 3.5D), 6));
+                            } else {
+                                res.add(new Avoidance(cp, creeperAvoidanceCoefficient(false, mobCoeff), 2));
+                                res.add(new Avoidance(cp, Math.max(mobCoeff, 3.0D), 4));
+                            }
+                        }
+                    });
         }
         return res;
     }

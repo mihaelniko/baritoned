@@ -32,6 +32,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.block.AmethystClusterBlock;
+import net.minecraft.world.level.block.AzaleaBlock;
+import net.minecraft.world.level.block.BambooStalkBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.PointedDripstoneBlock;
+import net.minecraft.world.level.block.SweetBerryBushBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 
 public abstract class Movement implements IMovement, MovementHelper {
@@ -167,7 +175,14 @@ public abstract class Movement implements IMovement, MovementHelper {
                     currentState.setInput(Input.SPRINT, false);
                     ctx.player().setSprinting(false);
                 }
-                if (ctx.player().position().y < dest.y + 0.6) {
+                if (currentState.getStatus() == MovementStatus.PREPPING) {
+                    BlockState belowSrc = BlockStateInterface.get(ctx, src.below());
+                    boolean hasSolidFloor = (!MovementHelper.isLiquid(belowSrc) || MovementHelper.isWaterloggedSolidTop(belowSrc))
+                            && MovementHelper.canWalkOn(ctx, src.below(), belowSrc);
+                    if (shouldJumpInWaterWhilePrepping(ctx.player().isUnderWater(), hasSolidFloor, ctx.player().position().y, src.y)) {
+                        currentState.setInput(Input.JUMP, true);
+                    }
+                } else if (ctx.player().position().y < dest.y + 0.6) {
                     currentState.setInput(Input.JUMP, true);
                 }
             }
@@ -260,6 +275,11 @@ public abstract class Movement implements IMovement, MovementHelper {
             return false;
         }
         if (!ctx.player().onGround()) {
+            // If air is getting low while floating under ice or a cave overhang, stop horizontal sprint-swim
+            // so the player can surface vertically instead of staying submerged under a ceiling.
+            if (ctx.player().isUnderWater() && ctx.player().getAirSupply() < SURFACE_AT_AIR) {
+                return false;
+            }
             // floating: holdWaterline keeps the eye out, so air is never a problem out here
             return true;
         }
@@ -369,9 +389,83 @@ public abstract class Movement implements IMovement, MovementHelper {
         return (velocity * (1 - carry) - carry * SWIM_JUMP_BOOST) / (WATER_DRAG_Y * pull);
     }
 
+    /**
+     * Partial-hitbox cave/terrain hazards that can physically wedge the player inside their own
+     * starting feet/head block ({@code src} / {@code src.above()}) when the player steps onto the
+     * edge of the block. Movements only list {@code dest} in {@link #positionsToBreak}, so without
+     * clearing these from {@code src} first the stuck watchdog cancels and replans forever.
+     */
+    public static boolean isSelfSnaggingHazard(BlockState state) {
+        if (state == null || state.isAir()) {
+            return false;
+        }
+        Block b = state.getBlock();
+        return b instanceof PointedDripstoneBlock
+                || b instanceof AmethystClusterBlock
+                || b == Blocks.COBWEB
+                || b == Blocks.POWDER_SNOW
+                || b instanceof net.minecraft.world.level.block.CampfireBlock
+                || b instanceof SweetBerryBushBlock
+                || b instanceof BambooStalkBlock
+                || b instanceof AzaleaBlock;
+    }
+
+    /**
+     * Breaks partial-hitbox / trapping hazards (dripstone, amethyst, cobwebs, powder snow, berry
+     * bushes, campfires) occupying {@code src} or {@code src.above()} before stepping out of {@code src}.
+     * Returns {@code true} if no self-snagging hazard blocks movement.
+     */
+    protected boolean clearSelfSnaggingHazard(MovementState state) {
+        if (!Baritone.settings().allowBreak.value) {
+            return true;
+        }
+        for (int dy = 0; dy <= 1; dy++) {
+            BetterBlockPos selfPos = dy == 0 ? src : src.above();
+            BlockState selfState = BlockStateInterface.get(ctx, selfPos);
+            if (isSelfSnaggingHazard(selfState)
+                    && !MovementHelper.avoidBreaking(new BlockStateInterface(ctx), selfPos.x, selfPos.y, selfPos.z, selfState)) {
+                MovementHelper.switchToBestToolFor(ctx, selfState);
+                Optional<Rotation> reachable = RotationUtils.reachable(ctx, selfPos, ctx.playerController().getBlockReachDistance());
+                Rotation rot = reachable.orElseGet(() -> RotationUtils.calcRotationFromVec3d(
+                        ctx.playerHead(), VecUtils.getBlockPosCenter(selfPos), ctx.playerRotations()));
+                state.setTarget(new MovementState.MovementTarget(rot, true));
+                boolean lookingAt = ctx.isLookingAt(selfPos)
+                        || LookBehavior.isWithinTolerance(ctx.playerRotations(), rot,
+                                Baritone.settings().humanMode.value
+                                        ? Baritone.settings().humanAimSettleToleranceDeg.value : 8.0);
+                if (lookingAt) {
+                    state.setInput(Input.CLICK_LEFT, true);
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Decide whether to press JUMP in water while in {@link MovementStatus#PREPPING} (breaking blocks).
+     * Standing on a solid floor in shallow water keeps {@code onGround == true} for full 1x mining speed
+     * unless the eye is submerged. In deep water (no solid floor), gently tread near {@code srcY + 0.25}
+     * instead of leaping toward {@code dest.y + 0.6} and oscillating vertically off the mining target.
+     */
+    public static boolean shouldJumpInWaterWhilePrepping(boolean isUnderWater, boolean hasSolidFloor, double playerY, int srcY) {
+        if (isUnderWater) {
+            return true;
+        }
+        if (hasSolidFloor) {
+            return false;
+        }
+        return playerY < srcY + 0.25;
+    }
+
     protected boolean prepared(MovementState state) {
         if (state.getStatus() == MovementStatus.WAITING) {
             return true;
+        }
+        // Clear partial-hitbox snagging hazards (e.g. pointed_dripstone stalagmites, amethyst clusters,
+        // cobwebs, powder snow) occupying our own feet/head block BEFORE trying to walk out of src!
+        if (!clearSelfSnaggingHazard(state)) {
+            return false;
         }
         boolean somethingInTheWay = false;
         for (BetterBlockPos blockPos : positionsToBreak) {
@@ -384,8 +478,21 @@ public abstract class Movement implements IMovement, MovementHelper {
                 Optional<Rotation> reachable = RotationUtils.reachable(ctx, blockPos, ctx.playerController().getBlockReachDistance());
                 if (reachable.isPresent()) {
                     Rotation rotTowardsBlock = reachable.get();
-                    state.setTarget(new MovementState.MovementTarget(rotTowardsBlock, true));
-                    if (ctx.isLookingAt(blockPos) || ctx.playerRotations().isReallyCloseTo(rotTowardsBlock)) {
+                    state.setTarget(new MovementState.MovementTarget(rotTowardsBlock, true, !ctx.player().onGround()));
+                    boolean lookingAtTarget = ctx.isLookingAt(blockPos) || ctx.playerRotations().isReallyCloseTo(rotTowardsBlock);
+                    // MC 26.3 leaf_litter / short_grass / flowers sit on top of blocks: COLLIDER raytrace sees through
+                    // them while OUTLINE objectMouseOver hits the replaceable overlay, stalling CLICK_LEFT if we only
+                    // check isReallyCloseTo (0.01 deg < mouse GCD ~0.15 deg). Clear passable overlays once aim settles!
+                    if (!lookingAtTarget && LookBehavior.isWithinTolerance(ctx.playerRotations(), rotTowardsBlock, 1.8)) {
+                        Optional<BlockPos> selected = ctx.getSelectedBlock();
+                        if (selected.isPresent()) {
+                            BlockState selState = BlockStateInterface.get(ctx, selected.get());
+                            if (selState.canBeReplaced() || selState.getCollisionShape(ctx.world(), selected.get()).isEmpty()) {
+                                lookingAtTarget = true;
+                            }
+                        }
+                    }
+                    if (lookingAtTarget) {
                         state.setInput(Input.CLICK_LEFT, true);
                     }
                     return false;
@@ -396,7 +503,7 @@ public abstract class Movement implements IMovement, MovementHelper {
                 //you dont own me!!!!
                 Rotation fallbackRot = RotationUtils.calcRotationFromVec3d(ctx.playerHead(),
                         VecUtils.getBlockPosCenter(blockPos), ctx.playerRotations());
-                state.setTarget(new MovementState.MovementTarget(fallbackRot, true));
+                state.setTarget(new MovementState.MovementTarget(fallbackRot, true, !ctx.player().onGround()));
                 // don't check selectedblock on this one, this is a fallback when we can't see any face directly,
                 // it's intended to be breaking the "incorrect" block — in #human mode still wait for aim convergence
                 if (!Baritone.settings().humanMode.value

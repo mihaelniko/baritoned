@@ -31,6 +31,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
 import net.minecraft.world.entity.boss.wither.WitherBoss;
@@ -50,8 +51,10 @@ import net.minecraft.world.entity.monster.Witch;
 import net.minecraft.world.entity.monster.breeze.Breeze;
 import net.minecraft.world.entity.monster.creaking.Creaking;
 import net.minecraft.world.entity.monster.cubemob.MagmaCube;
+import net.minecraft.world.entity.monster.cubemob.Slime;
 import net.minecraft.world.entity.monster.hoglin.Hoglin;
 import net.minecraft.world.entity.monster.illager.AbstractIllager;
+import net.minecraft.world.entity.monster.illager.Evoker;
 import net.minecraft.world.entity.monster.illager.Pillager;
 import net.minecraft.world.entity.monster.illager.Vindicator;
 import net.minecraft.world.entity.monster.piglin.Piglin;
@@ -131,12 +134,20 @@ public final class ThreatAssessor {
             return true;
         }
 
-        // NeutralMob check (Wolf, Bee, IronGolem, PolarBear, ZombifiedPiglin, Enderman, etc.)
+        // Tiny Slimes deal 0 damage on all difficulties (unlike tiny MagmaCubes!) — never trigger panic retreats for them.
+        if (entity instanceof Slime slime && !(entity instanceof MagmaCube) && slime.isTiny()) {
+            return false;
+        }
+
+        // NeutralMob check (Wolf, Bee, IronGolem, PolarBear, ZombifiedPiglin, Enderman, etc.):
+        // NEVER provoke neutral mobs merely because mob.isAggressive() is true while they fight ANOTHER mob
+        // (e.g. a village Iron Golem killing a Zombie, a Wolf hunting a Sheep, or a Piglin hunting a Hoglin)!
         if (entity instanceof Enderman enderman) {
             return enderman.isCreepy();
         }
         if (entity instanceof ZombifiedPiglin zp) {
-            return zp.isAggressive() || zp.getLastHurtByMob() != null;
+            return player != null && ((zp.getTarget() != null && zp.getTarget().getId() == player.getId())
+                    || (zp.getLastHurtByMob() != null && zp.getLastHurtByMob().getId() == player.getId()));
         }
         if (entity instanceof Spider && !(entity instanceof CaveSpider)) {
             if (entity.getLightLevelDependentMagicValue() >= 0.5f
@@ -149,15 +160,17 @@ public final class ThreatAssessor {
             if (piglin.isBaby()) {
                 return false;
             }
-            if (isWearingPiglinSafeArmor(player) && !piglin.isAggressive()) {
-                return false;
+            if (isWearingPiglinSafeArmor(player)) {
+                return player != null && piglin.getTarget() != null && piglin.getTarget().getId() == player.getId();
             }
             return true;
         }
-        if (entity instanceof NeutralMob neutral) {
-            // Non-Enemy NeutralMobs (Wolf, Bee, IronGolem, PolarBear) only if genuinely angry/aggressive
+        if (entity instanceof NeutralMob) {
+            // Non-Enemy NeutralMobs (IronGolem, Wolf, Bee, PolarBear, Goat, Llama):
+            // ONLY target if they directly damaged us (handled above) OR explicitly target the player!
             if (!(entity instanceof Enemy)) {
-                return neutral.isAngry() || (entity instanceof Mob mob && mob.isAggressive());
+                return player != null && entity instanceof Mob mob
+                        && mob.getTarget() != null && mob.getTarget().getId() == player.getId();
             }
         }
         return entity instanceof Enemy;
@@ -176,6 +189,7 @@ public final class ThreatAssessor {
         }
         if (entity instanceof AbstractSkeleton
                 || entity instanceof Pillager
+                || entity instanceof Evoker
                 || entity instanceof Blaze
                 || entity instanceof Ghast
                 || entity instanceof Breeze
@@ -185,11 +199,25 @@ public final class ThreatAssessor {
                 || (entity instanceof Drowned && entity.getMainHandItem().is(Items.TRIDENT))) {
             traits.add(ThreatTrait.RANGED);
         }
+        if (entity instanceof Witch || entity instanceof Evoker) {
+            traits.add(ThreatTrait.MAGIC_UNBLOCKABLE);
+        }
+        if (entity instanceof Enderman || entity instanceof Breeze) {
+            traits.add(ThreatTrait.PROJECTILE_IMMUNE);
+        }
+        ItemStack mainHand = entity.getMainHandItem();
         if (entity instanceof Vindicator
                 || entity instanceof PiglinBrute
                 || entity instanceof Ravager
                 || entity instanceof Warden
-                || entity instanceof Hoglin) {
+                || entity instanceof Hoglin
+                || entity instanceof Enderman
+                || entity instanceof Vex
+                || (entity instanceof Drowned && mainHand.is(Items.TRIDENT))
+                || WeaponSelector.isSpear(mainHand)
+                || (entity instanceof Enemy && (WeaponSelector.isSword(mainHand)
+                        || WeaponSelector.isAxe(mainHand)
+                        || mainHand.isEnchanted()))) {
             traits.add(ThreatTrait.HIGH_BURST_MELEE);
         }
         if (WeaponSelector.isAxe(entity.getMainHandItem())) {
@@ -228,10 +256,11 @@ public final class ThreatAssessor {
      */
     public static boolean isAimingRangedAttack(LivingEntity entity) {
         if (entity instanceof AbstractSkeleton skel) {
-            // Skeletons release their arrow at 20 ticks of bow draw and then wait 20-40 ticks
-            // before drawing again. Only raise the shield when a shot is actually imminent
-            // (ticksUsingItem >= 12) so we close distance at full speed and melee during reloads.
-            return skel.isUsingItem() && skel.getTicksUsingItem() >= 12;
+            // Hard-mode Skeletons release their arrow at 20 ticks of bow draw (and fire every 20t!).
+            // Raising the shield at ticksUsingItem >= 6 leaves 14 full ticks for 1-2t client sync lag +
+            // urgent 180-deg turn (3-4t) + Minecraft's mandatory 5-tick shield warm-up (leaving 3-4t margin),
+            // while still preserving 26+ free sprint/melee ticks between every Hard-mode shot!
+            return skel.isUsingItem() && skel.getTicksUsingItem() >= 6;
         }
         if (entity instanceof Pillager pillager) {
             return pillager.isChargingCrossbow()
@@ -240,10 +269,57 @@ public final class ThreatAssessor {
         if (entity instanceof Guardian guardian) {
             return guardian.hasActiveAttackTarget() && guardian.getAttackAnimationScale(0.0f) > 0.35f;
         }
+        if (entity instanceof Drowned drowned) {
+            return drowned.getMainHandItem().is(Items.TRIDENT) && drowned.isUsingItem();
+        }
+        if (entity instanceof Evoker evoker) {
+            return evoker.isCastingSpell();
+        }
+        if (entity instanceof Breeze breeze) {
+            return breeze.getPose() == Pose.SHOOTING;
+        }
         if (entity instanceof Blaze blaze) {
             return blaze.isOnFire();
         }
         return false;
+    }
+
+    /**
+     * Picks the best visible vertical fraction of an entity's bounding box to aim at:
+     * prefers upper chest ({@code 0.65}), falls back to lower torso/legs ({@code 0.35}, crucial on
+     * downward cave staircases where the ceiling clips the upper-chest ray while the mob's legs are
+     * right in our face!), then upper head ({@code 0.85}, over fences/steps). Returns {@code -1.0}
+     * if none of the three sample heights have clear line of sight.
+     */
+    public static double pickVisibleAimFraction(boolean chestVisible, boolean lowerVisible, boolean headVisible) {
+        if (chestVisible) {
+            return 0.65;
+        }
+        if (lowerVisible) {
+            return 0.35;
+        }
+        if (headVisible) {
+            return 0.85;
+        }
+        return -1.0;
+    }
+
+    /**
+     * Pure rule: a galloping mounted hostile (MC {@code 26.3} Camel Husk charging at 4x speed with
+     * loud hoofbeats/dash cues) or an actively charging Spear wielder ({@code 4.5m} kinetic reach)
+     * warrants immediate awareness well outside the {@code 4.5m} default proximity bubble so our
+     * Shield has full 5-tick warmup + 180-degree turn time before impact!
+     */
+    public static boolean isImmediateHighSpeedThreat(
+            boolean isMountedRider,
+            boolean isSpearCharging,
+            double distance,
+            boolean hasLineOfSight
+    ) {
+        if (isMountedRider && (distance <= 8.5 || (hasLineOfSight && distance <= 13.0))) {
+            return true;
+        }
+        return isSpearCharging && (distance <= 6.5 || (hasLineOfSight && distance <= 10.5));
     }
 
     /**
@@ -263,40 +339,66 @@ public final class ThreatAssessor {
         }
         Vec3 eye = player.getEyePosition();
         Vec3 pos = entity.position();
-        Vec3 aim = new Vec3(pos.x, pos.y + Math.max(0.3, entity.getBbHeight() * 0.65), pos.z);
+        double h = Math.max(0.5, entity.getBbHeight());
+        Vec3 chestAim = new Vec3(pos.x, pos.y + Math.max(0.3, h * 0.65), pos.z);
+        Vec3 lowerAim = new Vec3(pos.x, pos.y + Math.max(0.2, h * 0.35), pos.z);
+        Vec3 headAim = new Vec3(pos.x, pos.y + Math.max(0.35, h * 0.85), pos.z);
         double dist = Math.sqrt(entity.distanceToSqr(player));
-        boolean hasLos = HumanVision.hasLineOfSight(level, player, eye, aim, null);
+        boolean chestLos = HumanVision.hasLineOfSight(level, player, eye, chestAim, null);
+        boolean lowerLos = !chestLos && HumanVision.hasLineOfSight(level, player, eye, lowerAim, null);
+        boolean headLos = !chestLos && !lowerLos && HumanVision.hasLineOfSight(level, player, eye, headAim, null);
+        double visibleFrac = pickVisibleAimFraction(chestLos, lowerLos, headLos);
+        boolean hasLos = visibleFrac > 0.0;
+        Vec3 aim = chestLos ? chestAim : (lowerLos ? lowerAim : (headLos ? headAim : chestAim));
 
-        // Optional #human perception gating (bypassed if within immediate proximity or recently hit)
+        // Optional #human perception gating (bypassed if within immediate proximity, recently hit,
+        // an audible hissing Creeper within blast danger, or an already-spotted threat remembered
+        // via human object permanence for 5s so turning 180 deg to flee never causes instant amnesia!)
         if (Baritone.settings().humanMode.value && humanVision != null) {
+            if (recentlyDamagedPlayer) {
+                humanVision.markObserved(entity.getId(), gameTime);
+            }
+            boolean audibleHissingCreeper = entity instanceof Creeper c
+                    && (c.getSwellDir() > 0 || c.isIgnited())
+                    && dist <= (c.isPowered() ? 12.0 : 7.5);
+            boolean aimingThreatWhileInjured = hasLos
+                    && isAimingRangedAttack(entity)
+                    && (dist <= 7.0 || (player.getHealth() <= 14.0f && dist <= 16.0));
+            boolean highSpeedSpearOrMount = isImmediateHighSpeedThreat(
+                    entity.isPassenger(),
+                    WeaponSelector.isSpear(entity.getMainHandItem()) && entity.isUsingItem(),
+                    dist,
+                    hasLos);
             boolean immediate = dist <= IMMEDIATE_AWARENESS_DIST
                     || recentlyDamagedPlayer
-                    || player.hurtTime > 0;
-            if (!immediate) {
-                if (!hasLos) {
-                    return Optional.empty();
-                }
+                    || player.hurtTime > 0
+                    || audibleHissingCreeper
+                    || aimingThreatWhileInjured
+                    || highSpeedSpearOrMount;
+            int reactionDelay = Baritone.settings().humanReactionDelayTicks.value;
+            boolean withinLightAndFov = false;
+            if (hasLos) {
                 BlockPos ePos = entity.blockPosition();
                 int blockLight = level.getBrightness(LightLayer.BLOCK, ePos);
                 int skyLight = level.getBrightness(LightLayer.SKY, ePos);
                 boolean hasNv = player.hasEffect(MobEffects.NIGHT_VISION);
                 boolean emissive = entity.isOnFire() || entity instanceof Blaze || entity instanceof MagmaCube;
-                if (!HumanVision.isLightSufficient(blockLight, skyLight, hasNv, emissive,
-                        Baritone.settings().humanVisionMinLight.value)) {
+                withinLightAndFov = HumanVision.isLightSufficient(blockLight, skyLight, hasNv, emissive,
+                        Baritone.settings().humanVisionMinLight.value)
+                        && HumanVision.isWithinFov(
+                                new baritone.api.utils.Rotation(player.getYRot(), player.getXRot()),
+                                eye,
+                                aim,
+                                Baritone.settings().humanVisionFovDeg.value,
+                                75.0);
+            }
+            if (withinLightAndFov) {
+                boolean reacted = humanVision.observeAndCheckReacted(entity.getId(), gameTime, reactionDelay);
+                if (!reacted && !immediate) {
                     return Optional.empty();
                 }
-                if (!HumanVision.isWithinFov(
-                        new baritone.api.utils.Rotation(player.getYRot(), player.getXRot()),
-                        eye,
-                        aim,
-                        Baritone.settings().humanVisionFovDeg.value,
-                        75.0)) {
-                    return Optional.empty();
-                }
-                if (!humanVision.observeAndCheckReacted(
-                        entity.getId(),
-                        gameTime,
-                        Baritone.settings().humanReactionDelayTicks.value)) {
+            } else if (!immediate) {
+                if (!humanVision.wasRecentlyObserved(entity.getId(), gameTime, reactionDelay, 100L)) {
                     return Optional.empty();
                 }
             }
@@ -355,7 +457,8 @@ public final class ThreatAssessor {
         double score = 30.0 / dist;
 
         // Swelling creeper within blast range is the single highest tactical priority!
-        if (target.isSwellingCreeper() && dist <= 7.0) {
+        double creeperUrgentDist = target.creeperPowered ? 12.5 : 7.5;
+        if (target.isSwellingCreeper() && dist <= creeperUrgentDist) {
             score += 90.0 + target.creeperSwell * 45.0 + (target.creeperPowered ? 25.0 : 0.0);
         } else if (target.hasTrait(ThreatTrait.EXPLOSIVE) && dist <= 8.0) {
             score += 28.0 / dist * 3.0;

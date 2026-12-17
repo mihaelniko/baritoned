@@ -200,6 +200,33 @@ public final class HumanVision {
     }
 
     /**
+     * Marks {@code targetKey} as already perceived and reacted to at {@code currentTick}
+     * (e.g., an attacker that just hit the player from outside the front FOV cone).
+     */
+    public void markObserved(long targetKey, long currentTick) {
+        if (firstSeenTicks.get(targetKey) == Long.MIN_VALUE) {
+            firstSeenTicks.put(targetKey, currentTick - 100L);
+        }
+        lastSeenTicks.put(targetKey, currentTick);
+    }
+
+    /**
+     * Returns {@code true} when {@code targetKey} was already visually spotted and reacted to
+     * within the last {@code memoryTicks} ticks — preserving human object permanence after
+     * turning 180 degrees to sprint away ({@code GoalRunAway}) or briefly losing LOS behind
+     * a tree/cliff lip.
+     */
+    public boolean wasRecentlyObserved(long targetKey, long currentTick, int reactionDelayTicks, long memoryTicks) {
+        long first = firstSeenTicks.get(targetKey);
+        long last = lastSeenTicks.get(targetKey);
+        if (first == Long.MIN_VALUE || last == Long.MIN_VALUE) {
+            return false;
+        }
+        return (last - first) >= Math.max(0, reactionDelayTicks)
+                && (currentTick - last) <= Math.max(0L, memoryTicks);
+    }
+
+    /**
      * Evicts targets not seen within {@code maxUnseenTicks}.
      */
     public void pruneStale(long currentTick, long maxUnseenTicks) {

@@ -223,6 +223,104 @@ public final class OreVeinClusterer {
     }
 
     /**
+     * Selects a single committed 26-connected vein to finish completely before moving to any other vein.
+     * If {@code committedVein} still has at least one block present in {@code allBlocks}, expands the
+     * full 26-connected component containing those remaining blocks (picking up any newly revealed
+     * branches/logs of the same tree or vein) and updates {@code committedVein} in place.
+     * Otherwise chooses the vein whose nearest block is closest to {@code origin}, commits to it,
+     * and returns its blocks sorted bottom-to-top then nearest-first.
+     */
+    public static List<BlockPos> selectCommittedVein(
+            Collection<BlockPos> allBlocks,
+            LongOpenHashSet committedVein,
+            BlockPos origin
+    ) {
+        if (allBlocks == null || allBlocks.isEmpty()) {
+            committedVein.clear();
+            return Collections.emptyList();
+        }
+        Long2ObjectOpenHashMap<BlockPos> pool = new Long2ObjectOpenHashMap<>(allBlocks.size());
+        for (BlockPos p : allBlocks) {
+            pool.put(p.asLong(), p.immutable());
+        }
+
+        // 1. Continue existing committed vein if any of its blocks remain
+        if (!committedVein.isEmpty()) {
+            List<BlockPos> seeds = new ArrayList<>();
+            var it = committedVein.iterator();
+            while (it.hasNext()) {
+                long k = it.nextLong();
+                BlockPos existing = pool.remove(k);
+                if (existing != null) {
+                    seeds.add(existing);
+                }
+            }
+            if (!seeds.isEmpty()) {
+                List<BlockPos> active = expandFromSeeds(seeds, pool);
+                committedVein.clear();
+                for (BlockPos p : active) {
+                    committedVein.add(p.asLong());
+                }
+                active.sort(Comparator.comparingInt((BlockPos p) -> p.getY())
+                        .thenComparingDouble(p -> p.distSqr(origin)));
+                return active;
+            }
+            committedVein.clear();
+        }
+
+        // 2. Otherwise cluster and pick the vein with the closest nearest block (not 3D centroid)
+        List<Vein> veins = cluster(allBlocks);
+        if (veins.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Vein best = veins.get(0);
+        double bestDistSq = best.nearestBlock(origin).distSqr(origin);
+        for (int i = 1; i < veins.size(); i++) {
+            Vein cand = veins.get(i);
+            double d = cand.nearestBlock(origin).distSqr(origin);
+            if (d < bestDistSq) {
+                bestDistSq = d;
+                best = cand;
+            }
+        }
+        committedVein.clear();
+        List<BlockPos> chosen = new ArrayList<>(best.blocks);
+        for (BlockPos p : chosen) {
+            committedVein.add(p.asLong());
+        }
+        chosen.sort(Comparator.comparingInt((BlockPos p) -> p.getY())
+                .thenComparingDouble(p -> p.distSqr(origin)));
+        return chosen;
+    }
+
+    private static List<BlockPos> expandFromSeeds(List<BlockPos> seeds, Long2ObjectOpenHashMap<BlockPos> pool) {
+        List<BlockPos> vein = new ArrayList<>(seeds.size() + 8);
+        ArrayDeque<BlockPos> queue = new ArrayDeque<>(seeds);
+        while (!queue.isEmpty()) {
+            BlockPos cur = queue.poll();
+            vein.add(cur);
+            int cx = cur.getX();
+            int cy = cur.getY();
+            int cz = cur.getZ();
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        if (dx == 0 && dy == 0 && dz == 0) {
+                            continue;
+                        }
+                        long nk = BlockPos.asLong(cx + dx, cy + dy, cz + dz);
+                        BlockPos neighbor = pool.remove(nk);
+                        if (neighbor != null) {
+                            queue.add(neighbor);
+                        }
+                    }
+                }
+            }
+        }
+        return vein;
+    }
+
+    /**
      * Extracts the entire 26-connected vein containing {@code seed} from {@code candidates} in O(N)
      * so unreachable veins can be blacklisted cleanly in a single failure step.
      */

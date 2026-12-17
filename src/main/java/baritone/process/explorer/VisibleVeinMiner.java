@@ -130,10 +130,17 @@ public final class VisibleVeinMiner {
             return Collections.emptyList();
         }
 
-        // Remove already mined, blacklisted, disallowed, or lava-endangered blocks from active vein
-        activeVein.removeIf(p -> blacklistedOres.contains(p.asLong())
-                || !allowedOres.contains(bsi.get0(p).getBlock())
-                || (avoidLavaAdjacent && isLavaAdjacentOrBelow(bsi, p)));
+        // Remove already mined, blacklisted, disallowed, lava-endangered, or cliff-void-perched blocks from active vein
+        activeVein.removeIf(p -> {
+            Block b = bsi.get0(p).getBlock();
+            if (blacklistedOres.contains(p.asLong())
+                    || !allowedOres.contains(b)
+                    || (avoidLavaAdjacent && isLavaAdjacentOrBelow(bsi, p))) {
+                return true;
+            }
+            boolean prec = isPreciousOre(b);
+            return isPerchedOverDeepVoid(bsi, p, prec ? 12 : 5);
+        });
 
         Vec3 eye = new Vec3(playerFeet.getX() + 0.5, playerFeet.getY() + 1.62, playerFeet.getZ() + 0.5);
         int r = Math.max(4, Math.min(14, radius));
@@ -159,6 +166,17 @@ public final class VisibleVeinMiner {
                     }
                     BlockPos pos = new BlockPos(x, y, z);
                     if (avoidLavaAdjacent && isLavaAdjacentOrBelow(bsi, pos)) {
+                        continue;
+                    }
+
+                    // Skip high cave-ceiling non-precious ores (dy > 3) AND ores perched on sheer cavern
+                    // walls over deep voids (where climbing up to mine them exposes the player to lethal falls!)
+                    // BEFORE adding to allNearbyOres so connected vein expansion never drags us up a cliff!
+                    boolean precious = isPreciousOre(block);
+                    if (!precious && dy > 3) {
+                        continue;
+                    }
+                    if (isPerchedOverDeepVoid(bsi, pos, precious ? 12 : 5)) {
                         continue;
                     }
                     allNearbyOres.add(pos);
@@ -206,17 +224,79 @@ public final class VisibleVeinMiner {
         }
     }
 
+    private static boolean isPreciousOre(Block block) {
+        return block == Blocks.DIAMOND_ORE
+                || block == Blocks.DEEPSLATE_DIAMOND_ORE
+                || block == Blocks.EMERALD_ORE
+                || block == Blocks.DEEPSLATE_EMERALD_ORE
+                || block == Blocks.ANCIENT_DEBRIS;
+    }
+
+    /**
+     * Returns true when {@code pos} is exposed to open cavern air AND every exposed horizontal side
+     * (plus directly underneath if exposed on the bottom face) drops at least {@code minVoidDepth}
+     * blocks without a solid floor — meaning reaching {@code pos} requires climbing/bridging out onto
+     * a sheer cliff over a lethal drop! Embedded tunnel ores with nearby solid floor return {@code false}.
+     */
+    public static boolean isPerchedOverDeepVoid(BlockStateInterface bsi, BlockPos pos, int minVoidDepth) {
+        if (bsi == null || pos == null || minVoidDepth <= 0) {
+            return false;
+        }
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        boolean foundExposedSide = false;
+        for (int[] d : dirs) {
+            int nx = x + d[0];
+            int nz = z + d[1];
+            BlockState side = bsi.get0(nx, y, nz);
+            if (!side.isAir() && side.canOcclude()) {
+                continue;
+            }
+            foundExposedSide = true;
+            // Check if there is solid floor within minVoidDepth blocks beneath this exposed face
+            for (int drop = 1; drop <= minVoidDepth; drop++) {
+                BlockState below = bsi.get0(nx, y - drop, nz);
+                if (!below.isAir() && below.isSolidRender()) {
+                    return false; // Safe floor nearby!
+                }
+            }
+        }
+        if (foundExposedSide) {
+            return true; // Every exposed horizontal face drops >= minVoidDepth into open void!
+        }
+        // Ceiling-only exposed ore (bottom face exposed, all 4 horizontal sides solid): check drop straight below
+        BlockState under = bsi.get0(x, y - 1, z);
+        if (under.isAir() || !under.canOcclude()) {
+            for (int drop = 2; drop <= minVoidDepth + 1; drop++) {
+                BlockState below = bsi.get0(x, y - drop, z);
+                if (!below.isAir() && below.isSolidRender()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     private static boolean isLavaAdjacentOrBelow(BlockStateInterface bsi, BlockPos pos) {
         int x = pos.getX();
         int y = pos.getY();
         int z = pos.getZ();
-        for (Direction d : Direction.values()) {
-            Block adj = bsi.get0(x + d.getStepX(), y + d.getStepY(), z + d.getStepZ()).getBlock();
-            if (adj == Blocks.LAVA) {
-                return true;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) {
+                        continue;
+                    }
+                    if (bsi.get0(x + dx, y + dy, z + dz).getBlock() == Blocks.LAVA) {
+                        return true;
+                    }
+                }
             }
         }
-        return false;
+        return bsi.get0(x, y - 2, z).getBlock() == Blocks.LAVA;
     }
 
     private static boolean isAnyExposedFaceVisible(
@@ -250,13 +330,21 @@ public final class VisibleVeinMiner {
                 continue;
             }
             // Test FOV and line-of-sight against the exposed face (just inside pos) so flush
-            // wall ores in 1-wide tunnels are not falsely occluded by neighboring wall stone.
+            // wall/floor/ceiling ores in 1x2 tunnels are never falsely occluded or missed.
             Vec3 facePoint = new Vec3(
                     x + 0.5 + dir.getStepX() * 0.49,
                     y + 0.5 + dir.getStepY() * 0.49,
                     z + 0.5 + dir.getStepZ() * 0.49
             );
-            if (!HumanVision.isWithinFov(lookRot, eye, facePoint, fovDeg, 80.0)) {
+            double verticalFovDeg = Math.max(125.0, fovDeg * 0.9);
+            boolean withinFov = HumanVision.isWithinFov(lookRot, eye, facePoint, fovDeg, verticalFovDeg);
+            if (!withinFov && eye.distanceToSqr(facePoint) <= 2.75 * 2.75) {
+                // Directly-touching exposed tunnel face right at feet/walls/ceiling in forward hemisphere
+                Vec3 toFace = facePoint.subtract(eye).normalize();
+                Vec3 forward = baritone.api.utils.RotationUtils.calcLookDirectionFromRotation(lookRot).normalize();
+                withinFov = forward.dot(toFace) >= -0.05;
+            }
+            if (!withinFov) {
                 continue;
             }
             if (HumanVision.hasLineOfSight(bsi, eye, facePoint, pos)) {

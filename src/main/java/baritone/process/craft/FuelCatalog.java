@@ -56,6 +56,9 @@ public final class FuelCatalog {
         registerFuel(Items.CHARCOAL, 1600, 5);
         registerFuel(Items.COAL, 1600, 10);
 
+        // Non-plankable natural wood debris (cannot craft into planks -> burn BEFORE planks & logs!)
+        registerFuel(Items.MANGROVE_ROOTS, 300, 25);
+
         // Burnable overworld planks (rank 30)
         Item[] burnablePlanks = {
                 Items.OAK_PLANKS, Items.SPRUCE_PLANKS, Items.BIRCH_PLANKS, Items.JUNGLE_PLANKS,
@@ -66,7 +69,7 @@ public final class FuelCatalog {
             registerFuel(item, 300, 30);
         }
 
-        // Burnable overworld logs & wood blocks (rank 60 - prefer turning into planks first)
+        // Burnable overworld logs & wood blocks (rank 120 - strongly prefer planks/coal/sticks first; 1 log = 4 planks = 4x burn ticks!)
         Item[] burnableLogs = {
                 Items.OAK_LOG, Items.SPRUCE_LOG, Items.BIRCH_LOG, Items.JUNGLE_LOG,
                 Items.ACACIA_LOG, Items.DARK_OAK_LOG, Items.MANGROVE_LOG, Items.CHERRY_LOG,
@@ -82,10 +85,10 @@ public final class FuelCatalog {
                 Items.STRIPPED_JUNGLE_WOOD, Items.STRIPPED_ACACIA_WOOD, Items.STRIPPED_DARK_OAK_WOOD,
                 Items.STRIPPED_MANGROVE_WOOD, Items.STRIPPED_CHERRY_WOOD, Items.STRIPPED_PALE_OAK_WOOD,
                 Items.STRIPPED_POPLAR_WOOD,
-                Items.BAMBOO_BLOCK, Items.STRIPPED_BAMBOO_BLOCK, Items.MANGROVE_ROOTS
+                Items.BAMBOO_BLOCK, Items.STRIPPED_BAMBOO_BLOCK
         };
         for (Item item : burnableLogs) {
-            registerFuel(item, 300, 60);
+            registerFuel(item, 300, 120);
         }
 
         // Burnable wooden slabs (150 ticks, rank 45)
@@ -284,6 +287,36 @@ public final class FuelCatalog {
     }
 
     /**
+     * Returns {@code true} if {@code stock} contains at least one regular (non-last-resort)
+     * auto-selectable fuel item whose single-slot stack (up to 64 items) covers {@code requiredTicks}.
+     */
+    public static boolean hasSingleSlotFuelCovering(Map<Item, Integer> stock, long requiredTicks) {
+        if (requiredTicks <= 0L) {
+            return true;
+        }
+        if (stock == null || stock.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<Item, Integer> e : stock.entrySet()) {
+            Item item = e.getKey();
+            int count = e.getValue() != null ? e.getValue() : 0;
+            if (count <= 0) {
+                continue;
+            }
+            int rank = fuelPreferenceRank(item);
+            int perItem = burnTicks(item);
+            if (rank >= LAST_RESORT_RANK || perItem <= 0) {
+                continue;
+            }
+            long maxTicks = (long) Math.min(64, count) * perItem;
+            if (maxTicks >= requiredTicks) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Selects a fuel combination from {@code availableFuel} that covers
      * {@code totalItemsToSmelt * 200} burn ticks with minimum wasted burn ticks, preferring safe
      * everyday fuels and excluding protected items. Returns an empty map if {@code totalItemsToSmelt <= 0}
@@ -339,6 +372,93 @@ public final class FuelCatalog {
             return solveMinimalWaste(combined, requiredTicks);
         }
         return Collections.emptyMap();
+    }
+
+    /**
+     * Single-slot furnace-aware fuel selector: because a Minecraft furnace has only ONE fuel slot
+     * (holding up to 64 of a single item type), prefers ONE fuel type that covers at least
+     * {@code requiredTicks} in a single deposit with minimal waste, avoiding splitting small
+     * batches across incompatible 100-tick fuels (like 1 leaf litter + 1 stick) that stall or burn
+     * for zero smelting progress.
+     */
+    public static Map<Item, Integer> selectSingleSlotFuelForTicks(
+            Map<Item, Integer> availableFuel,
+            long requiredTicks,
+            Item preferredExistingFuel
+    ) {
+        if (requiredTicks <= 0L || availableFuel == null || availableFuel.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // 1. If the furnace fuel slot already holds a valid fuel type, top up that exact item first
+        if (preferredExistingFuel != null && isAutoSelectableFuel(preferredExistingFuel)) {
+            int have = availableFuel.getOrDefault(preferredExistingFuel, 0);
+            int perItem = burnTicks(preferredExistingFuel);
+            if (have > 0 && perItem > 0) {
+                int need = (int) Math.min(64L, Math.min(have, (requiredTicks + perItem - 1L) / perItem));
+                if (need > 0) {
+                    return Collections.singletonMap(preferredExistingFuel, need);
+                }
+            }
+        }
+
+        // 2. Search for the best SINGLE regular fuel item type covering requiredTicks in one slot
+        Item bestCovering = null;
+        int bestCoveringQty = 0;
+        long bestCoveringScore = Long.MAX_VALUE;
+        int bestCoveringRank = Integer.MAX_VALUE;
+
+        Item bestPartial = null;
+        int bestPartialQty = 0;
+        long bestPartialTicks = 0L;
+        int bestPartialRank = Integer.MAX_VALUE;
+
+        for (Map.Entry<Item, Integer> e : availableFuel.entrySet()) {
+            Item item = e.getKey();
+            int have = e.getValue() != null ? e.getValue() : 0;
+            if (have <= 0) {
+                continue;
+            }
+            int rank = fuelPreferenceRank(item);
+            int perItem = burnTicks(item);
+            if (rank >= LAST_RESORT_RANK || perItem <= 0) {
+                continue;
+            }
+            int maxStack = Math.min(64, have);
+            long maxTicks = (long) maxStack * perItem;
+            if (maxTicks >= requiredTicks) {
+                int qty = (int) ((requiredTicks + perItem - 1L) / perItem);
+                long waste = (long) qty * perItem - requiredTicks;
+                // Balance waste against fuel preference rank so abundant Coal/Charcoal (rank 10-15) beats
+                // precious underground wood planks/logs (rank 50-60) for >= 3-item batches without wasting
+                // a full coal on a 1-item batch when sticks/planks are available.
+                long score = waste + (long) rank * 55L;
+                boolean better = bestCovering == null
+                        || score < bestCoveringScore
+                        || (score == bestCoveringScore && (rank < bestCoveringRank || (rank == bestCoveringRank && qty < bestCoveringQty)));
+                if (better) {
+                    bestCovering = item;
+                    bestCoveringQty = qty;
+                    bestCoveringScore = score;
+                    bestCoveringRank = rank;
+                }
+            } else if (maxTicks > bestPartialTicks || (maxTicks == bestPartialTicks && rank < bestPartialRank)) {
+                bestPartial = item;
+                bestPartialQty = maxStack;
+                bestPartialTicks = maxTicks;
+                bestPartialRank = rank;
+            }
+        }
+
+        if (bestCovering != null) {
+            return Collections.singletonMap(bestCovering, bestCoveringQty);
+        }
+        // 3. No single regular fuel covers all requiredTicks -> pick the single largest regular fuel stack
+        //    (guaranteed >= 200 ticks when any single fuel has >=200 ticks, so it always completes >=1 item!)
+        if (bestPartial != null && bestPartialTicks >= TICKS_PER_SMELTED_ITEM) {
+            return Collections.singletonMap(bestPartial, bestPartialQty);
+        }
+        // 4. Fallback to full multi-fuel solver (handles last-resort fuels or chained 100-tick stacks)
+        return selectMinimalFuelForTicks(availableFuel, requiredTicks);
     }
 
     private static Map<Item, Integer> solveMinimalWaste(List<FuelCandidate> candidates, long requiredTicks) {

@@ -26,12 +26,22 @@ import baritone.process.combat.ArmorAndTotemEvaluator.OffhandDecision;
 import baritone.process.combat.ArmorAndTotemEvaluator.OffhandGoal;
 import baritone.process.combat.WeaponSelector;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.monster.Ravager;
+import net.minecraft.world.entity.monster.Vex;
+import net.minecraft.world.entity.monster.Witch;
+import net.minecraft.world.entity.monster.illager.Vindicator;
+import net.minecraft.world.entity.monster.piglin.PiglinBrute;
+import net.minecraft.world.entity.monster.warden.Warden;
+import net.minecraft.world.entity.monster.zombie.Drowned;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 
 import java.util.EnumMap;
@@ -110,7 +120,7 @@ public final class SurvivalGearBehavior extends Behavior {
                     Baritone.settings().itemSaverThreshold.value
             );
             if (offhand.goal != OffhandGoal.KEEP_CURRENT && offhand.sourceInventorySlot >= 0) {
-                if (offhand.urgent || ticksSinceLastGearClick >= clickDelay) {
+                if (offhand.urgent || (!player.isUsingItem() && ticksSinceLastGearClick >= clickDelay)) {
                     if (swapInventorySlotWithMenuSlot(player, offhand.sourceInventorySlot, InventoryMenu.SHIELD_SLOT)) {
                         ticksSinceLastGearClick = 0;
                         return;
@@ -119,8 +129,8 @@ public final class SurvivalGearBehavior extends Behavior {
             }
         }
 
-        // 2. Evaluate passive Auto-Armor upgrade (strictly throttled)
-        if (autoArmor && ticksSinceLastGearClick >= clickDelay) {
+        // 2. Evaluate passive Auto-Armor upgrade (strictly throttled, never mid-item-use)
+        if (autoArmor && !player.isUsingItem() && ticksSinceLastGearClick >= clickDelay) {
             boolean preserveElytra = player.isFallFlying()
                     || (baritone.getElytraProcess() != null && baritone.getElytraProcess().isActive())
                     || Baritone.settings().elytraAutoEquip.value;
@@ -135,6 +145,11 @@ public final class SurvivalGearBehavior extends Behavior {
                     worn, inv, preserveElytra, inNether, preserveGold);
             if (upgrade.isPresent()) {
                 ArmorUpgrade u = upgrade.get();
+                boolean needsStationary = u.inventorySlot >= 9
+                        && (Baritone.settings().inventoryMoveOnlyIfStationary.value || Baritone.settings().antiCheatCompatibility.value);
+                if (needsStationary && player.getDeltaMovement().horizontalDistanceSqr() > 0.0025) {
+                    return;
+                }
                 if (swapInventorySlotWithMenuSlot(player, u.inventorySlot, u.armorMenuSlot)) {
                     ticksSinceLastGearClick = 0;
                 }
@@ -164,14 +179,31 @@ public final class SurvivalGearBehavior extends Behavior {
         if (isImminentFatalFall(player.fallDistance, player.getHealth(), player.isFallFlying(), player.isInWater())) {
             return true;
         }
-        // Check for a swelling Creeper within 5.5 blocks (point-blank blast can one-shot unarmored players)
+        // Check for a swelling Creeper within lethal blast radius (normal 6.5m / powered 11.5m),
+        // or a high-burst Hard-Mode mob (Vindicator, Brute, Ravager, Warden, aggro Enderman, Trident Drowned, Witch)
+        boolean hard = ctx.world() != null && ctx.world().getDifficulty() == Difficulty.HARD;
+        ItemStack offhand = player.getOffhandItem();
+        boolean offhandShieldReady = WeaponSelector.isShield(offhand) && !player.getCooldowns().isOnCooldown(offhand);
+        float hp = player.getHealth();
         for (Entity entity : ctx.entities()) {
-            if (entity instanceof Creeper creeper && creeper.isAlive()) {
-                double distSq = creeper.distanceToSqr(player);
-                if (distSq <= 5.5 * 5.5 && (creeper.getSwellDir() > 0 || creeper.getSwelling(0.0f) > 0.35f)) {
-                    if (!WeaponSelector.isShield(player.getOffhandItem()) || creeper.isPowered() || player.getHealth() <= 12.0f) {
+            if (!entity.isAlive()) {
+                continue;
+            }
+            double distSq = entity.distanceToSqr(player);
+            if (entity instanceof Creeper creeper) {
+                double maxRange = creeper.isPowered() ? 11.5 : (hard ? 6.5 : 5.5);
+                if (distSq <= maxRange * maxRange && (creeper.getSwellDir() > 0 || creeper.getSwelling(0.0f) > 0.30f)) {
+                    if (!offhandShieldReady || creeper.isPowered() || hp <= (hard ? 14.0f : 12.0f)) {
                         return true;
                     }
+                }
+            } else if (hard && hp <= 14.0f && distSq <= 5.5 * 5.5) {
+                if (entity instanceof Vindicator || entity instanceof PiglinBrute || entity instanceof Ravager
+                        || entity instanceof Warden || entity instanceof Vex
+                        || (entity instanceof Enderman em && em.isCreepy())
+                        || (entity instanceof Drowned d && d.getMainHandItem().is(Items.TRIDENT))
+                        || (entity instanceof Witch && hp <= 10.0f)) {
+                    return true;
                 }
             }
         }
@@ -204,8 +236,17 @@ public final class SurvivalGearBehavior extends Behavior {
         boolean armorWasOccupied = !player.inventoryMenu.getSlot(targetMenuSlot).getItem().isEmpty();
         ctx.playerController().windowClick(windowId, sourceMenuSlot, 0, ContainerInput.PICKUP, player);
         ctx.playerController().windowClick(windowId, targetMenuSlot, 0, ContainerInput.PICKUP, player);
-        if (armorWasOccupied) {
+        if (armorWasOccupied || !player.inventoryMenu.getCarried().isEmpty()) {
             ctx.playerController().windowClick(windowId, sourceMenuSlot, 0, ContainerInput.PICKUP, player);
+        }
+        if (!player.inventoryMenu.getCarried().isEmpty()) {
+            // Defensive cleanup if cursor still holds an item after desync
+            for (int i = 9; i < 45; i++) {
+                if (player.inventoryMenu.getSlot(i).getItem().isEmpty()) {
+                    ctx.playerController().windowClick(windowId, i, 0, ContainerInput.PICKUP, player);
+                    break;
+                }
+            }
         }
         return true;
     }

@@ -239,6 +239,20 @@ public final class VehicleRoutePlanner {
      * Finds the nearest safe boat launch water/ice block within {@code radius} blocks of {@code origin}.
      */
     public static BlockPos findBoatLaunchSpot(BlockQuery world, BlockPos origin, BlockPos goal, int radius) {
+        return findBoatLaunchSpot(world, origin, goal, radius, null);
+    }
+
+    /**
+     * Finds the nearest safe boat launch water/ice block within {@code radius} blocks of {@code origin},
+     * optionally skipping previously failed launch spots.
+     */
+    public static BlockPos findBoatLaunchSpot(
+            BlockQuery world,
+            BlockPos origin,
+            BlockPos goal,
+            int radius,
+            java.util.Set<BlockPos> excluded
+    ) {
         if (world == null || origin == null) {
             return null;
         }
@@ -253,6 +267,10 @@ public final class VehicleRoutePlanner {
                 }
                 int y = findBoatLaunchSurfaceY(world, x, origin.getY(), z);
                 if (y == Integer.MIN_VALUE) {
+                    continue;
+                }
+                BlockPos cand = new BlockPos(x, y, z);
+                if (excluded != null && excluded.contains(cand)) {
                     continue;
                 }
                 if (!isBoatClearAt(world, x, y, z)) {
@@ -272,7 +290,60 @@ public final class VehicleRoutePlanner {
                 double score = distFromOrigin * 2.0 + distToGoal * 0.25 + wallPenalty;
                 if (score < bestScore) {
                     bestScore = score;
-                    best = new BlockPos(x, y, z);
+                    best = cand;
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Finds a walkable dry shore block strictly within eye-placement reach ({@code <= 3.7} blocks)
+     * of {@code launch}, preferring the shore edge closest to {@code launch} so the player walks
+     * right up to the water's edge and places the boat cleanly.
+     */
+    public static BlockPos findDryShoreStandNear(BlockQuery world, BlockPos launch, BlockPos origin) {
+        if (world == null || launch == null) {
+            return null;
+        }
+        double targetY = launch.getY() + 0.85;
+        BlockPos best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= 3; dz++) {
+                int rSq = dx * dx + dz * dz;
+                if (rSq < 1 || rSq > 10) {
+                    continue;
+                }
+                int x = launch.getX() + dx;
+                int z = launch.getZ() + dz;
+                if (!world.isLoaded(x, z)) {
+                    continue;
+                }
+                for (int dy = 1; dy >= -1; dy--) {
+                    int y = launch.getY() + dy;
+                    // Guarantee standing here puts the player's eyes well inside boat placement reach (<= 3.7 blocks)
+                    double eyeDy = (y + 1.62) - targetY;
+                    double eyeDistSq = rSq + eyeDy * eyeDy;
+                    if (eyeDistSq > 3.7 * 3.7) {
+                        continue;
+                    }
+                    net.minecraft.world.level.block.state.BlockState floor = world.get(x, y - 1, z);
+                    net.minecraft.world.level.block.state.BlockState feet = world.get(x, y, z);
+                    net.minecraft.world.level.block.state.BlockState head = world.get(x, y + 1, z);
+                    if (!isWater(floor) && !floor.isAir() && floor.isSolid()
+                            && !isWater(feet) && feet.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()
+                            && head.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty()) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        // Strongly prefer the shore block right at the water's edge, breaking ties by proximity to origin
+                        double originTie = origin != null ? Math.sqrt(pos.distSqr(origin)) * 0.05 : 0.0;
+                        double score = eyeDistSq + originTie;
+                        if (score < bestScore) {
+                            bestScore = score;
+                            best = pos;
+                        }
+                        break;
+                    }
                 }
             }
         }

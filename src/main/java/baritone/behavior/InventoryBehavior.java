@@ -19,6 +19,7 @@ package baritone.behavior;
 
 import baritone.Baritone;
 import baritone.api.event.events.TickEvent;
+import baritone.api.event.events.WorldEvent;
 import baritone.api.utils.Helper;
 import baritone.pathing.movement.MlgHelper;
 import baritone.pathing.movement.WindChargePhysics;
@@ -53,6 +54,12 @@ public final class InventoryBehavior extends Behavior implements Helper {
 
     public InventoryBehavior(Baritone baritone) {
         super(baritone);
+    }
+
+    @Override
+    public void onWorldEvent(WorldEvent event) {
+        ticksSinceLastInventoryMove = 0;
+        lastTickRequestedMove = null;
     }
 
     @Override
@@ -122,6 +129,9 @@ public final class InventoryBehavior extends Behavior implements Helper {
     }
 
     private boolean requestSwapWithHotBar(int inInventory, int inHotbar) {
+        if (ctx.player() == null || ctx.player().containerMenu != ctx.player().inventoryMenu) {
+            return false;
+        }
         lastTickRequestedMove = new int[]{inInventory, inHotbar};
         if (ticksSinceLastInventoryMove < Baritone.settings().ticksBetweenInventoryMoves.value) {
             logDebug("Inventory move requested but delaying " + ticksSinceLastInventoryMove + " " + Baritone.settings().ticksBetweenInventoryMoves.value);
@@ -148,19 +158,64 @@ public final class InventoryBehavior extends Behavior implements Helper {
     }
 
     private int bestToolAgainst(Block against) {
-        NonNullList<ItemStack> invy = ctx.player().getInventory().getNonEquipmentItems();
+        return selectBestToolSlot(
+                ctx.player().getInventory().getNonEquipmentItems(),
+                against.defaultBlockState(),
+                Baritone.settings().itemSaver.value,
+                Baritone.settings().itemSaverThreshold.value,
+                Baritone.settings().conserveIronToolsOnStone.value
+        );
+    }
+
+    /**
+     * Pure tool-slot selector for {@link InventoryBehavior}, respecting {@code itemSaver} AND
+     * {@code conserveIronToolsOnStone} so {@link InventoryBehavior} never fights
+     * {@link baritone.process.DiamondLoopProcess} by swapping a conserved Iron Pickaxe back over
+     * a Stone Pickaxe on hotbar slot 0 while mining stone-layer rock.
+     */
+    public static int selectBestToolSlot(
+            java.util.List<ItemStack> invy,
+            BlockState againstState,
+            boolean itemSaver,
+            int itemSaverThreshold,
+            boolean conserveIron
+    ) {
+        if (invy == null || againstState == null) {
+            return -1;
+        }
+        boolean hasHealthyStonePick = false;
+        boolean hasBackupIronOrDiamondPick = false;
+        for (int i = 0; i < invy.size(); i++) {
+            ItemStack s = invy.get(i);
+            if (s == null || s.isEmpty()) {
+                continue;
+            }
+            if (conserveIron && !hasHealthyStonePick && s.is(net.minecraft.world.item.Items.STONE_PICKAXE)
+                    && (!itemSaver || (s.getDamageValue() + itemSaverThreshold) < s.getMaxDamage())) {
+                hasHealthyStonePick = true;
+            }
+            if (!hasBackupIronOrDiamondPick && ToolSet.isUsableBackupIronOrDiamondPick(s)) {
+                hasBackupIronOrDiamondPick = true;
+            }
+        }
         int bestInd = -1;
         double bestSpeed = -1;
         for (int i = 0; i < invy.size(); i++) {
             ItemStack stack = invy.get(i);
-            if (stack.isEmpty()) {
+            if (stack == null || stack.isEmpty()) {
                 continue;
             }
-            if (Baritone.settings().itemSaver.value && (stack.getDamageValue() + Baritone.settings().itemSaverThreshold.value) >= stack.getMaxDamage() && stack.getMaxDamage() > 1) {
+            if (itemSaver && (stack.getDamageValue() + itemSaverThreshold) >= stack.getMaxDamage() && stack.getMaxDamage() > 1) {
+                continue;
+            }
+            if (ToolSet.shouldConserveIronPickaxe(stack, againstState, conserveIron, hasHealthyStonePick)) {
+                continue;
+            }
+            if (ToolSet.shouldSaveLowDiamondPickaxe(stack, againstState, hasBackupIronOrDiamondPick)) {
                 continue;
             }
             if (stack.getItem().components().has(DataComponents.TOOL)) {
-                double speed = ToolSet.calculateSpeedVsBlock(stack, against.defaultBlockState()); // takes into account enchants
+                double speed = ToolSet.calculateSpeedVsBlock(stack, againstState); // takes into account enchants
                 if (speed > bestSpeed) {
                     bestSpeed = speed;
                     bestInd = i;

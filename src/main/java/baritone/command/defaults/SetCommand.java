@@ -29,6 +29,7 @@ import baritone.api.command.exception.CommandInvalidTypeException;
 import baritone.api.command.helpers.Paginator;
 import baritone.api.command.helpers.TabCompleteHelper;
 import baritone.api.utils.SettingsUtil;
+import baritone.command.argument.CommandTokenizer;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.ClickEvent;
@@ -125,6 +126,7 @@ public class SetCommand extends Command {
                 logDirect("Please specify 'all' as an argument to reset to confirm you'd really like to do this");
                 logDirect("ALL settings will be reset. Use the 'set modified' or 'modified' commands to see what will be reset.");
                 logDirect("Specify a setting name instead of 'all' to only reset one setting");
+                return;
             } else if (args.peekString().equalsIgnoreCase("all")) {
                 SettingsUtil.modifiedSettings(Baritone.settings()).forEach(Settings.Setting::reset);
                 logDirect("All settings have been reset to their default values");
@@ -192,7 +194,7 @@ public class SetCommand extends Command {
                             Component.literal("Click to set the setting back to this value")
                     ))
                     .withClickEvent(new ClickEvent.RunCommand(
-                            FORCE_COMMAND_PREFIX + String.format("set %s %s", setting.getName(), oldValue)
+                            FORCE_COMMAND_PREFIX + String.format("set %s %s", setting.getName(), CommandTokenizer.quoteIfNeeded(oldValue))
                     )));
             logDirect(oldValueComponent);
             if ((setting.getName().equals("chatControl") && !(Boolean) setting.value && !Baritone.settings().chatControlAnyway.value) ||
@@ -209,7 +211,7 @@ public class SetCommand extends Command {
     public Stream<String> tabComplete(String label, IArgConsumer args) throws CommandException {
         if (args.hasAny()) {
             String arg = args.getString();
-            if (args.hasExactlyOne() && !Arrays.asList("s", "save").contains(args.peekString().toLowerCase(Locale.US))) {
+            if (args.hasExactlyOne() && !Arrays.asList("s", "save").contains(arg.toLowerCase(Locale.US))) {
                 if (arg.equalsIgnoreCase("reset")) {
                     return new TabCompleteHelper()
                             .addModifiedSettings()
